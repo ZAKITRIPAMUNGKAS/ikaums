@@ -2,6 +2,7 @@ import React from 'react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Navbar, Footer } from '@/components/Navigation';
+import { RegistrationLink } from '@/components/MembershipAction';
 import { PatternSection } from '@/components/PatternSection';
 import { COMMUNITY_PLACEHOLDERS } from '@/lib/config';
 
@@ -174,12 +175,10 @@ export default function PrivasiPage() {
           >
             Baca Ketentuan Komunitas &rarr;
           </Link>
-          <Link
-            href="/gabung"
+          <RegistrationLink
+            label="Daftar jadi anggota"
             className="inline-flex items-center min-h-[44px] px-5 py-2.5 rounded-lg bg-[#0C2340] hover:bg-[#16325C] text-white text-sm font-semibold transition-colors"
-          >
-            Daftar jadi anggota
-          </Link>
+          />
         </div>
         </div>
       </main>

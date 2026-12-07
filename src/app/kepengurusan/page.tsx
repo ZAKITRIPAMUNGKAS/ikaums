@@ -2,6 +2,7 @@ import React from 'react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Navbar, Footer } from '@/components/Navigation';
+import { RegistrationLink } from '@/components/MembershipAction';
 import { PatternSection } from '@/components/PatternSection';
 import { getWilayahDemoList } from '@/data/simulasi';
 import { WILAYAH_JABODETABEK } from '@/data/ums-prodi';
@@ -150,12 +151,10 @@ export default function KepengurusanPage() {
               >
                 Tentang Komunitas
               </Link>
-              <Link
-                href="/gabung"
+              <RegistrationLink
+                label="Daftar jadi anggota"
                 className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2.5 rounded-lg bg-[#0C2340] hover:bg-[#08182E] text-white text-sm sm:text-base font-semibold transition-colors"
-              >
-                <span>Daftar jadi anggota</span>
-              </Link>
+              />
             </div>
           </header>
         </PatternSection>
@@ -163,8 +162,9 @@ export default function KepengurusanPage() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 md:py-10 w-full relative z-[1]">
         {/* Kontak Sekretariat & Hubungan PP IKA UMS */}
         <section
+          id="kontak"
           aria-labelledby="heading-kontak-resmi"
-          className="mb-12 bg-slate-100 border border-slate-200 rounded-2xl p-5 sm:p-7 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start"
+          className="mb-12 scroll-mt-24 bg-slate-100 border border-slate-200 rounded-2xl p-5 sm:p-7 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start"
         >
           <div className="lg:col-span-5 space-y-2">
             <span className="inline-block text-sm font-semibold text-[#92400E]">
@@ -483,13 +483,12 @@ export default function KepengurusanPage() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3 shrink-0">
-            <Link
-              href="/gabung"
+            <RegistrationLink
+              label="Daftar &amp; Usulkan Wilayahmu"
               className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 rounded-lg bg-[#0C2340] hover:bg-[#08182E] text-white font-semibold text-base transition-colors shrink-0 shadow-xs"
             >
-              <span>Daftar &amp; Usulkan Wilayahmu</span>
-              <ArrowRight className="w-4 h-4 text-[#F59E0B]" />
-            </Link>
+              <ArrowRight className="w-4 h-4 text-[#F59E0B]" aria-hidden="true" />
+            </RegistrationLink>
           </div>
         </section>
         </div>

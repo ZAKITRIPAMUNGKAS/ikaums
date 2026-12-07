@@ -1,4 +1,6 @@
 import { cookies } from 'next/headers';
+import { IS_DEMO_MODE } from './config';
+import { getSupabaseAdminClient } from './supabase';
 
 export const SESSION_COOKIE_NAME = 'ikaums_session';
 
@@ -14,6 +16,7 @@ export interface ServerSession {
   sub: string;
   role: SessionRole;
   exp: number;
+  sid?: string;
 }
 
 export interface SessionCookieOptions {
@@ -65,16 +68,6 @@ export function getSessionCookieOptions(maxAgeSeconds?: number): SessionCookieOp
   };
 }
 
-/**
- * Mengecek apakah token sesi mendekati kedaluwarsa (misal sisa < 50% dari total masa aktif)
- * sehingga layak diperpanjang secara otomatis (sliding session).
- */
-export function isSessionExpiringSoon(session: ServerSession, thresholdRatio = 0.5): boolean {
-  const now = Math.floor(Date.now() / 1000);
-  const remaining = session.exp - now;
-  const totalDuration = getSessionMaxAgeSeconds();
-  return remaining > 0 && remaining < totalDuration * thresholdRatio;
-}
 
 export function getSessionSecret(): string | null {
   const secret = process.env.AUTH_SESSION_SECRET?.replace(/^[\uFEFF\s]+|[\uFEFF\s]+$/g, '');
@@ -123,6 +116,7 @@ async function importHmacKey(secret: string, usages: KeyUsage[]): Promise<Crypto
 export async function signSessionToken(payload: {
   sub: string;
   role: SessionRole;
+  sid?: string;
   exp?: number;
 }): Promise<string | null> {
   const secret = getSessionSecret();
@@ -133,6 +127,7 @@ export async function signSessionToken(payload: {
     sub: payload.sub,
     role: payload.role,
     exp,
+    sid: payload.sid,
   };
 
   try {
@@ -201,6 +196,7 @@ export async function verifySessionToken(
       sub: parsed.sub,
       role: parsed.role,
       exp: parsed.exp,
+      sid: typeof parsed.sid === 'string' ? parsed.sid : undefined,
     };
   } catch {
     return null;
@@ -210,5 +206,51 @@ export async function verifySessionToken(
 export async function getServerSession(): Promise<ServerSession | null> {
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-  return verifySessionToken(token);
+  const session = await verifySessionToken(token);
+  if (!session) return null;
+  if (IS_DEMO_MODE && session.sub === `demo:${session.role}` && !session.sid) return session;
+  const db = getSupabaseAdminClient();
+  if (!db || !session.sid) return null;
+  const { data, error } = await db.rpc('portal_session_is_active', {
+    session_id: session.sid,
+    session_subject: session.sub,
+    session_role: session.role,
+  });
+  return !error && data === true ? session : null;
+}
+
+export async function createPortalSession(authUserId: string, sub: string, role: SessionRole) {
+  const db = getSupabaseAdminClient();
+  if (!db) return null;
+  const maxAge = role === 'admin' ? 8 * 60 * 60 : getSessionMaxAgeSeconds();
+  const exp = Math.floor(Date.now() / 1000) + maxAge;
+  const sid = crypto.randomUUID();
+  const token = await signSessionToken({ sub, role, sid, exp });
+  if (!token) return null;
+  const { error } = await db.from('portal_sessions').insert({
+    id: sid,
+    auth_user_id: authUserId,
+    subject: sub,
+    role,
+    expires_at: new Date(exp * 1000).toISOString(),
+  });
+  return error ? null : { ...getSessionCookieOptions(maxAge), value: token };
+}
+
+export async function revokeCurrentSession(): Promise<boolean> {
+  const cookieStore = await cookies();
+  const session = await verifySessionToken(cookieStore.get(SESSION_COOKIE_NAME)?.value);
+  if (!session?.sid) return true;
+  const db = getSupabaseAdminClient();
+  if (!db) return false;
+  const { error } = await db.from('portal_sessions').delete().eq('id', session.sid);
+  return !error;
+}
+
+export type DashboardHref = '/app' | '/admin';
+
+export async function getSessionDashboard(): Promise<DashboardHref | null> {
+  const session = await getServerSession();
+  if (!session) return null;
+  return session.role === 'admin' ? '/admin' : '/app';
 }

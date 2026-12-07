@@ -4,6 +4,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { Navbar, Footer } from '@/components/Navigation';
+import { RegistrationLink } from '@/components/MembershipAction';
 import { PatternSection } from '@/components/PatternSection';
 import {
   Dialog,
@@ -18,8 +19,9 @@ import {
   FAKULTAS_PRODI_UMS,
   WILAYAH_JABODETABEK,
   normalizeIndonesianWhatsApp,
+  isValidEmail,
 } from '@/data/ums-prodi';
-import { IS_DEMO_MODE, COMMUNITY_PLACEHOLDERS, DEMO_BADGE_LABEL } from '@/lib/config';
+import { IS_DEMO_MODE, DEMO_BADGE_LABEL } from '@/lib/config';
 import { AlumniProfile } from '@/types';
 import {
   type LokerItem,
@@ -27,7 +29,6 @@ import {
 import {
   ArrowRight,
   MapPin,
-  CheckCircle2,
   AlertCircle,
   HeartHandshake,
   Briefcase,
@@ -62,35 +63,182 @@ interface LokerFormErrors {
   form?: string;
 }
 
+interface PengurusContact {
+  /** Nomor WhatsApp pengurus tanpa tanda plus (format wa.me), atau null bila belum valid. */
+  whatsappDigits: string | null;
+  email: string | null;
+}
+
+const NO_CONTACT: PengurusContact = { whatsappDigits: null, email: null };
+
+/** Ambil kontak pengurus dari pengaturan CMS; nilai placeholder/tidak valid dianggap belum ada. */
+function parsePengurusContact(settings: unknown): PengurusContact {
+  if (typeof settings !== 'object' || settings === null) return NO_CONTACT;
+  const wa =
+    'contactWhatsapp' in settings && typeof settings.contactWhatsapp === 'string'
+      ? normalizeIndonesianWhatsApp(settings.contactWhatsapp)
+      : null;
+  const email =
+    'contactEmail' in settings && typeof settings.contactEmail === 'string' && isValidEmail(settings.contactEmail)
+      ? settings.contactEmail.trim()
+      : null;
+  return { whatsappDigits: wa ? wa.slice(1) : null, email };
+}
+
+interface HandoffPanelProps {
+  heading: string;
+  intro: string;
+  subject: string;
+  message: string;
+  contact: PengurusContact;
+  onEdit: () => void;
+  onClose: () => void;
+}
+
+/** Pesan siap kirim ke pengurus. Tidak ada data yang dikirim dari halaman ini. */
+function HandoffPanel({ heading, intro, subject, message, contact, onEdit, onClose }: HandoffPanelProps) {
+  const [copyState, setCopyState] = useState<'idle' | 'ok' | 'fail'>('idle');
+  const waUrl = contact.whatsappDigits
+    ? `https://wa.me/${contact.whatsappDigits}?text=${encodeURIComponent(message)}`
+    : null;
+  const mailUrl = contact.email
+    ? `mailto:${contact.email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(message)}`
+    : null;
+
+  const copyMessage = async () => {
+    try {
+      await navigator.clipboard.writeText(message);
+      setCopyState('ok');
+    } catch {
+      setCopyState('fail');
+    }
+  };
+
+  const actionClass =
+    'inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-colors cursor-pointer';
+
+  return (
+    <div className="space-y-4 pt-3">
+      <div className="text-center space-y-1.5">
+        <Send className="mx-auto h-9 w-9 text-[#D97706]" aria-hidden="true" />
+        <h3 className="text-lg font-bold text-[#0C2340]">{heading}</h3>
+        <p className="text-sm text-[#475569] leading-relaxed">{intro}</p>
+      </div>
+
+      <div>
+        <label htmlFor="handoff-message" className="mb-1 block text-xs font-bold uppercase text-[#0C2340]">
+          Isi pesan
+        </label>
+        <textarea
+          id="handoff-message"
+          readOnly
+          value={message}
+          rows={8}
+          className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-[#0C2340]"
+        />
+      </div>
+
+      {!waUrl && !mailUrl && (
+        <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+          Kontak resmi pengurus belum ditetapkan di situs ini. Salin pesan di atas lalu kirim lewat kanal resmi
+          pengurus IKA UMS.
+        </p>
+      )}
+
+      <div className="flex flex-wrap gap-2.5">
+        {waUrl && (
+          <a
+            href={waUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={`${actionClass} bg-[#0C2340] text-white hover:bg-[#08182E]`}
+          >
+            <ExternalLink className="h-4 w-4 text-[#F59E0B]" aria-hidden="true" />
+            Buka WhatsApp
+          </a>
+        )}
+        {mailUrl && (
+          <a href={mailUrl} className={`${actionClass} border border-slate-300 bg-white text-[#0C2340] hover:bg-slate-50`}>
+            Buka Email
+          </a>
+        )}
+        <button
+          type="button"
+          onClick={copyMessage}
+          className={`${actionClass} border border-slate-300 bg-white text-[#0C2340] hover:bg-slate-50`}
+        >
+          {copyState === 'ok' ? (
+            <Check className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+          ) : (
+            <Copy className="h-4 w-4" aria-hidden="true" />
+          )}
+          Salin pesan
+        </button>
+      </div>
+      <p role="status" className="min-h-[1rem] text-xs text-[#475569]">
+        {copyState === 'ok' && 'Pesan disalin.'}
+        {copyState === 'fail' && 'Pesan belum dapat disalin otomatis. Pilih teks di atas lalu salin manual.'}
+      </p>
+
+      <p className="text-xs leading-relaxed text-[#475569]">
+        Pesan ini <strong>belum terkirim</strong>. Permintaanmu baru sampai ke pengurus setelah kamu mengirimnya
+        lewat WhatsApp atau email, lalu ditinjau pengurus sebelum ditindaklanjuti.
+      </p>
+
+      <div className="flex justify-end gap-2.5 border-t border-slate-200 pt-3">
+        <button
+          type="button"
+          onClick={onEdit}
+          className="min-h-[44px] cursor-pointer rounded-lg bg-slate-100 px-4 py-2 text-sm font-semibold text-[#0C2340]"
+        >
+          Ubah isian
+        </button>
+        <button
+          type="button"
+          onClick={onClose}
+          className="min-h-[44px] cursor-pointer rounded-lg bg-[#0C2340] px-5 py-2 text-sm font-semibold text-white hover:bg-[#08182E]"
+        >
+          Tutup
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function PeluangPage() {
   const [mentors, setMentors] = useState<AlumniProfile[]>(() =>
     getAlumniList().slice(0, 8)
   );
+  const [mentorsState, setMentorsState] = useState<'loading' | 'ok' | 'unauthenticated' | 'error'>('loading');
+  const [mentorsReloadKey, setMentorsReloadKey] = useState(0);
 
   useEffect(() => {
-    let isMounted = true;
-    fetch('/api/alumni')
-      .then((res) => (res.ok ? res.json() : []))
-      .then((data: AlumniProfile[]) => {
-        if (!isMounted) return;
-        if (Array.isArray(data) && data.length > 0) {
-          // Tampilkan semua alumni terverifikasi (baik mentor maupun bukan mentor)
-          // Urutkan alumni yang bersedia mentoring di depan
-          const sorted = [...data].sort((a, b) => {
-            if (a.bersediaMentoring && !b.bersediaMentoring) return -1;
-            if (!a.bersediaMentoring && b.bersediaMentoring) return 1;
-            return 0;
-          });
-          setMentors(
-            IS_DEMO_MODE ? [...sorted, ...getAlumniList()] : sorted
-          );
+    const controller = new AbortController();
+    fetch('/api/alumni', { cache: 'no-store', credentials: 'same-origin', signal: controller.signal })
+      .then(async (res) => {
+        if (res.status === 401) {
+          setMentorsState('unauthenticated');
+          return;
         }
+        if (!res.ok) throw new Error('alumni-load-failed');
+        const data: unknown = await res.json();
+        if (!Array.isArray(data)) throw new Error('alumni-bad-shape');
+        const real = data as AlumniProfile[];
+        // Alumni yang bersedia mentoring ditampilkan lebih dulu.
+        const sorted = [...real].sort((a, b) => Number(b.bersediaMentoring) - Number(a.bersediaMentoring));
+        setMentors(IS_DEMO_MODE ? [...sorted, ...getAlumniList()] : sorted);
+        setMentorsState('ok');
       })
-      .catch(() => {});
-    return () => {
-      isMounted = false;
-    };
-  }, []);
+      .catch(() => {
+        if (!controller.signal.aborted) setMentorsState('error');
+      });
+    return () => controller.abort();
+  }, [mentorsReloadKey]);
+
+  const retryMentors = () => {
+    setMentorsState('loading');
+    setMentorsReloadKey((k) => k + 1);
+  };
 
   // 1. Mentoring State
   const [mentorModalOpen, setMentorModalOpen] = useState(false);
@@ -106,8 +254,8 @@ export default function PeluangPage() {
     website: '', // honeypot anti-spam
   });
   const [fieldErrors, setFieldErrors] = useState<MentorFieldErrors>({});
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [bookingDone, setBookingDone] = useState(false);
+  const [mentorHandoff, setMentorHandoff] = useState<string | null>(null);
+  const [pengurusContact, setPengurusContact] = useState<PengurusContact>(NO_CONTACT);
 
   // 2. Info Loker State
   const [activeTab, setActiveTab] = useState<'loker' | 'mentoring'>('loker');
@@ -124,8 +272,7 @@ export default function PeluangPage() {
 
   // Modal Bagikan Info Loker
   const [shareLokerOpen, setShareLokerOpen] = useState(false);
-  const [shareSubmitting, setShareSubmitting] = useState(false);
-  const [shareDone, setShareDone] = useState(false);
+  const [shareHandoff, setShareHandoff] = useState<string | null>(null);
   const [lokerFormErrors, setLokerFormErrors] = useState<LokerFormErrors>({});
   const [lokerForm, setLokerForm] = useState<{
     posisi: string;
@@ -168,6 +315,9 @@ export default function PeluangPage() {
         if (isSubscribed && data && Array.isArray(data.lokers)) {
           setLokerList(data.lokers);
         }
+        if (isSubscribed && data) {
+          setPengurusContact(parsePengurusContact(data.settings));
+        }
       } catch {
         // Fallback default kosong
       }
@@ -209,14 +359,12 @@ export default function PeluangPage() {
   const handleOpenBooking = (mentor: AlumniProfile | null) => {
     setSelectedMentor(mentor);
     setFieldErrors({});
-    setIsSubmitting(false);
-    setBookingDone(false);
+    setMentorHandoff(null);
     setMentorModalOpen(true);
   };
 
   const handleMentorSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmitting) return;
 
     if (requestForm.website.trim().length > 0) {
       setFieldErrors({
@@ -249,13 +397,21 @@ export default function PeluangPage() {
       return;
     }
 
-    setIsSubmitting(true);
-    setRequestForm((prev) => ({ ...prev, whatsapp: validWa! }));
     setFieldErrors({});
-    setTimeout(() => {
-      setIsSubmitting(false);
-      setBookingDone(true);
-    }, 180);
+    const lines = [
+      'Halo pengurus IKA UMS Jabodetabek, saya ingin mengajukan sesi mentoring.',
+      '',
+      `Nama: ${requestForm.nama.trim()}`,
+      requestForm.prodi ? `Program studi: ${requestForm.prodi}` : null,
+      requestForm.angkatan ? `Angkatan: ${requestForm.angkatan}` : null,
+      `WhatsApp: ${validWa}`,
+      `Topik: ${requestForm.topik}`,
+      selectedMentor ? `Mentor yang dituju: ${selectedMentor.nama}` : null,
+      requestForm.catatan.trim() ? `Catatan: ${requestForm.catatan.trim()}` : null,
+      '',
+      'Saya mengizinkan pengurus meneruskan nomor WhatsApp ini kepada mentor yang cocok.',
+    ].filter((line): line is string => line !== null);
+    setMentorHandoff(lines.join('\n'));
   };
 
   // Loker Filter Logic
@@ -311,9 +467,8 @@ export default function PeluangPage() {
   };
 
   // Handle Share Loker Submit
-  const handleShareLokerSubmit = async (e: React.FormEvent) => {
+  const handleShareLokerSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (shareSubmitting) return;
 
     if (lokerForm.website.trim().length > 0) {
       return;
@@ -344,63 +499,31 @@ export default function PeluangPage() {
       return;
     }
 
-    setShareSubmitting(true);
     setLokerFormErrors({});
 
-    const kualifikasiArray = lokerForm.kualifikasi
+    const kualifikasi = lokerForm.kualifikasi
       .split('\n')
       .map((k) => k.replace(/^[•\-\s]+/, '').trim())
       .filter(Boolean);
 
-    const newLokerItem: Omit<LokerItem, 'id' | 'createdAt'> = {
-      posisi: lokerForm.posisi.trim(),
-      perusahaan: lokerForm.perusahaan.trim(),
-      industri: lokerForm.industri,
-      wilayah: lokerForm.wilayah,
-      tipeKerja: lokerForm.tipeKerja,
-      sistemKerja: lokerForm.sistemKerja,
-      gajiPerkiraan: lokerForm.gajiPerkiraan.trim() || undefined,
-      alumniRujukan: lokerForm.alumniRujukan.trim() || undefined,
-      kualifikasi: kualifikasiArray.length > 0 ? kualifikasiArray : ['Kualifikasi relevan dari alumni'],
-      deskripsi: lokerForm.deskripsi.trim(),
-      kontakLamar: lokerForm.kontakLamar.trim(),
-      linkLamar: lokerForm.linkLamar.trim() || undefined,
-      status: 'Aktif',
-    };
-
-    try {
-      const res = await fetch('/api/admin/content', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ type: 'loker', data: newLokerItem }),
-      });
-
-      if (res.ok) {
-        const json = await res.json();
-        if (json.item) {
-          setLokerList((prev) => [json.item, ...prev]);
-        }
-      } else {
-        // Fallback optimis jika API butuh login pengurus: masukkan ke list lokal
-        const fallbackItem: LokerItem = {
-          ...newLokerItem,
-          id: `loker-local-${Date.now()}`,
-          createdAt: new Date().toISOString(),
-        };
-        setLokerList((prev) => [fallbackItem, ...prev]);
-      }
-      setShareDone(true);
-    } catch {
-      const fallbackItem: LokerItem = {
-        ...newLokerItem,
-        id: `loker-local-${Date.now()}`,
-        createdAt: new Date().toISOString(),
-      };
-      setLokerList((prev) => [fallbackItem, ...prev]);
-      setShareDone(true);
-    } finally {
-      setShareSubmitting(false);
-    }
+    const lines = [
+      'Halo pengurus IKA UMS Jabodetabek, saya ingin membagikan info lowongan untuk ditinjau dan diterbitkan.',
+      '',
+      `Posisi: ${lokerForm.posisi.trim()}`,
+      `Perusahaan: ${lokerForm.perusahaan.trim()}`,
+      `Industri: ${lokerForm.industri}`,
+      `Wilayah: ${lokerForm.wilayah}`,
+      `Tipe kerja: ${lokerForm.tipeKerja}`,
+      `Sistem kerja: ${lokerForm.sistemKerja}`,
+      lokerForm.gajiPerkiraan.trim() ? `Perkiraan gaji: ${lokerForm.gajiPerkiraan.trim()}` : null,
+      `Deskripsi: ${lokerForm.deskripsi.trim()}`,
+      'Kualifikasi:',
+      ...kualifikasi.map((k) => `- ${k}`),
+      `Kontak lamaran: ${lokerForm.kontakLamar.trim()}`,
+      lokerForm.linkLamar.trim() ? `Tautan karir: ${lokerForm.linkLamar.trim()}` : null,
+      `Alumni perujuk: ${lokerForm.alumniRujukan.trim()}`,
+    ].filter((line): line is string => line !== null);
+    setShareHandoff(lines.join('\n'));
   };
 
   return (
@@ -551,13 +674,13 @@ export default function PeluangPage() {
                     </p>
                   </div>
 
-                  <Link
+                  <RegistrationLink
                     href="/gabung?mentor=ya"
+                    label="Daftar Jadi Mentor"
                     className="w-full inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 rounded-xl bg-white border border-slate-300 hover:border-[#0C2340] hover:bg-slate-50 active:scale-[0.99] text-[#0C2340] text-xs sm:text-sm font-bold transition-all shadow-2xs"
                   >
-                    <span>Daftar Jadi Mentor</span>
-                    <ExternalLink className="w-4 h-4 text-slate-500" />
-                  </Link>
+                    <ExternalLink className="w-4 h-4 text-slate-500" aria-hidden="true" />
+                  </RegistrationLink>
                 </div>
               </div>
 
@@ -569,6 +692,37 @@ export default function PeluangPage() {
                 </span>
               </div>
 
+              {mentorsState === 'loading' && mentors.length === 0 && (
+                <p role="status" className="flex items-center gap-2 text-sm text-slate-600">
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  Memuat daftar mentor…
+                </p>
+              )}
+              {mentorsState === 'unauthenticated' && mentors.length === 0 && (
+                <div role="status" className="rounded-2xl border border-slate-200 bg-white p-5 text-center space-y-2.5">
+                  <h3 className="text-base font-bold text-[#0C2340]">Masuk untuk melihat daftar mentor.</h3>
+                  <p className="text-sm text-[#475569]">Daftar mentor hanya dapat dilihat oleh anggota yang sudah masuk.</p>
+                  <Link
+                    href="/masuk"
+                    className="inline-flex min-h-[44px] items-center rounded-xl bg-[#0C2340] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#08182E]"
+                  >
+                    Masuk
+                  </Link>
+                </div>
+              )}
+              {mentorsState === 'error' && (
+                <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-5 text-center space-y-2.5">
+                  <h3 className="text-base font-bold text-red-900">Daftar mentor belum dapat dimuat.</h3>
+                  <p className="text-sm text-red-800">Ini bukan berarti belum ada mentor. Coba lagi sebentar lagi.</p>
+                  <button
+                    type="button"
+                    onClick={retryMentors}
+                    className="inline-flex min-h-[44px] cursor-pointer items-center rounded-xl bg-[#0C2340] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#08182E]"
+                  >
+                    Coba lagi
+                  </button>
+                </div>
+              )}
               {mentors.length > 0 && (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
                   {mentors.map((m) => (
@@ -662,7 +816,7 @@ export default function PeluangPage() {
                   <button
                     type="button"
                     onClick={() => {
-                      setShareDone(false);
+                      setShareHandoff(null);
                       setLokerFormErrors({});
                       setShareLokerOpen(true);
                     }}
@@ -778,7 +932,7 @@ export default function PeluangPage() {
                   <button
                     type="button"
                     onClick={() => {
-                      setShareDone(false);
+                      setShareHandoff(null);
                       setLokerFormErrors({});
                       setShareLokerOpen(true);
                     }}
@@ -905,7 +1059,7 @@ export default function PeluangPage() {
             </DialogDescription>
           </DialogHeader>
 
-          {!bookingDone ? (
+          {mentorHandoff === null ? (
             <form onSubmit={handleMentorSubmit} className="space-y-4 mt-2" noValidate>
               {/* Honeypot anti-spam */}
               <div className="sr-only" aria-hidden="true">
@@ -1108,41 +1262,22 @@ export default function PeluangPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmitting}
-                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg bg-[#0C2340] text-white text-base font-semibold hover:bg-[#08182E] disabled:opacity-60 cursor-pointer"
+                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg bg-[#0C2340] text-white text-base font-semibold hover:bg-[#08182E] cursor-pointer"
                 >
-                  {isSubmitting ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin text-[#F59E0B]" />
-                      <span>Mengirim...</span>
-                    </>
-                  ) : (
-                    <span>Kirim permintaan mentoring</span>
-                  )}
+                  <span>Siapkan pesan ke pengurus</span>
                 </button>
               </div>
             </form>
           ) : (
-            <div className="py-4 text-center space-y-4">
-              <CheckCircle2 className="w-10 h-10 text-emerald-700 mx-auto" />
-              <div className="space-y-1.5">
-                <h3 className="text-lg font-bold text-[#0C2340]">
-                  Permintaan Mentoring Dicatat
-                </h3>
-                <p className="text-base text-[#475569] leading-[1.6]">
-                  Terima kasih, {requestForm.nama}. Permintaan topik <strong>{requestForm.topik}</strong> sudah
-                  dicatat dan akan ditindaklanjuti ke WhatsApp <strong>{requestForm.whatsapp}</strong> (
-                  {COMMUNITY_PLACEHOLDERS.verificationSla}).
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setMentorModalOpen(false)}
-                className="min-h-[44px] px-5 py-2 rounded-lg bg-[#0C2340] text-white text-base font-semibold cursor-pointer"
-              >
-                Tutup
-              </button>
-            </div>
+            <HandoffPanel
+              heading="Pesan Permintaan Mentoring Siap Dikirim"
+              intro="Kirim pesan ini ke pengurus lewat WhatsApp atau email agar permintaanmu sampai."
+              subject="Permintaan sesi mentoring alumni"
+              message={mentorHandoff}
+              contact={pengurusContact}
+              onEdit={() => setMentorHandoff(null)}
+              onClose={() => setMentorModalOpen(false)}
+            />
           )}
         </DialogContent>
       </Dialog>
@@ -1297,11 +1432,11 @@ export default function PeluangPage() {
               Bagikan Info Lowongan Kerja
             </DialogTitle>
             <DialogDescription className="text-xs text-[#475569]">
-              Bantu sesama alumni UMS dengan membagikan lowongan terbuka di kantor, bisnis, atau proyekmu di Jabodetabek.
+              Bantu sesama alumni UMS dengan membagikan lowongan terbuka di kantor, bisnis, atau proyekmu di Jabodetabek. Info disusun menjadi pesan untuk pengurus dan ditinjau dulu sebelum diterbitkan.
             </DialogDescription>
           </DialogHeader>
 
-          {!shareDone ? (
+          {shareHandoff === null ? (
             <form onSubmit={handleShareLokerSubmit} className="space-y-4 pt-3" noValidate>
               {/* Honeypot */}
               <div className="sr-only" aria-hidden="true">
@@ -1552,40 +1687,23 @@ export default function PeluangPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={shareSubmitting}
-                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg bg-[#0C2340] hover:bg-[#08182E] text-white text-sm font-semibold transition-colors disabled:opacity-60 cursor-pointer"
+                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-lg bg-[#0C2340] hover:bg-[#08182E] text-white text-sm font-semibold transition-colors cursor-pointer"
                 >
-                  {shareSubmitting ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin text-[#F59E0B]" />
-                      <span>Menyimpan...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Send className="w-4 h-4 text-[#F59E0B]" />
-                      <span>Terbitkan Lowongan</span>
-                    </>
-                  )}
+                  <Send className="w-4 h-4 text-[#F59E0B]" aria-hidden="true" />
+                  <span>Siapkan pesan ke pengurus</span>
                 </button>
               </div>
             </form>
           ) : (
-            <div className="py-6 text-center space-y-4">
-              <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
-              <div className="space-y-1.5 max-w-md mx-auto">
-                <h3 className="text-xl font-bold text-[#0C2340]">Info Lowongan Berhasil Diterbitkan!</h3>
-                <p className="text-sm text-[#475569] leading-relaxed">
-                  Terima kasih banyak atas kontribusinya. Lowongan <strong>{lokerForm.posisi}</strong> di <strong>{lokerForm.perusahaan}</strong> sudah langsung aktif di papan info lowongan alumni IKA UMS Jabodetabek.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShareLokerOpen(false)}
-                className="min-h-[44px] px-6 py-2.5 rounded-lg bg-[#0C2340] text-white text-sm font-semibold hover:bg-[#08182E] transition-colors cursor-pointer"
-              >
-                Selesai &amp; Lihat Papan Loker
-              </button>
-            </div>
+            <HandoffPanel
+              heading="Pesan Info Lowongan Siap Dikirim"
+              intro="Kirim pesan ini ke pengurus lewat WhatsApp atau email. Lowongan baru tampil di papan setelah ditinjau dan diterbitkan pengurus."
+              subject="Usulan info lowongan alumni"
+              message={shareHandoff}
+              contact={pengurusContact}
+              onEdit={() => setShareHandoff(null)}
+              onClose={() => setShareLokerOpen(false)}
+            />
           )}
         </DialogContent>
       </Dialog>

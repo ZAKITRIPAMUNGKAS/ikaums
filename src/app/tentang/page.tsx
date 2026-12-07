@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import Image from 'next/image';
 import Link from 'next/link';
 import { Navbar, Footer } from '@/components/Navigation';
+import { RegistrationLink } from '@/components/MembershipAction';
 import { PatternSection } from '@/components/PatternSection';
 import { COMMUNITY_PLACEHOLDERS } from '@/lib/config';
 import { ShieldCheck, Users, Compass, ArrowRight, ExternalLink, Landmark } from 'lucide-react';
@@ -57,13 +58,12 @@ export default function TentangPage() {
                 menggelar kopdar wilayah, dan berbagi pengalaman kerja.
               </p>
               <div className="pt-2 flex flex-wrap items-center gap-3">
-                <Link
-                  href="/gabung"
+                <RegistrationLink
+                  label="Daftar jadi anggota"
                   className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-lg bg-[#0C2340] hover:bg-[#16325C] text-white text-sm font-semibold transition-colors"
                 >
-                  Daftar jadi anggota
-                  <ArrowRight className="w-4 h-4" />
-                </Link>
+                  <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                </RegistrationLink>
                 <Link
                   href="/kepengurusan"
                   className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-lg bg-white border border-slate-200 hover:border-slate-300 text-[#0C2340] text-sm font-semibold transition-colors"

@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { Navbar, Footer } from '@/components/Navigation';
-import { normalizeIndonesianWhatsApp, isValidEmail } from '@/data/ums-prodi';
-import { IS_DEMO_MODE, DEMO_BADGE_LABEL } from '@/lib/config';
+import { isValidEmail, normalizeIndonesianWhatsApp } from '@/data/ums-prodi';
+import { revalidateDashboard } from '@/components/MembershipAction';
+import { IS_DEMO_MODE, DEMO_BADGE_LABEL, MANUAL_WHATSAPP_AUTH } from '@/lib/config';
 import {
   CheckCircle2,
   ArrowRight,
@@ -15,8 +16,10 @@ import {
   User,
   LogOut,
   Sparkles,
-  KeyRound,
   Loader2,
+  Mail,
+  MessageCircle,
+  KeyRound,
 } from 'lucide-react';
 
 interface ActiveSession {
@@ -26,15 +29,88 @@ interface ActiveSession {
   nama?: string;
 }
 
-export default function MasukPage() {
+type LoginRole = 'member' | 'admin';
+
+const LOGIN_ERROR_COPY: Record<string, string> = {
+  invalid: 'Tautan masuk tidak valid. Minta tautan baru di bawah.',
+  expired: 'Tautan masuk sudah kedaluwarsa atau pernah dipakai. Minta tautan baru di bawah.',
+  access: 'Email ini belum memiliki akses. Pastikan pendaftaranmu sudah disetujui atau hubungi pengurus.',
+  unavailable: 'Layanan masuk sedang tidak tersedia. Coba lagi beberapa saat lagi.',
+};
+
+const MANUAL_ERROR_COPY: Record<string, string> = {
+  invalid: 'Tautan masuk tidak valid. Minta tautan baru kepada pengurus.',
+  expired: 'Tautan masuk sudah kedaluwarsa atau pernah dipakai. Minta tautan baru kepada pengurus.',
+  access: 'Akses belum tersedia. Pastikan pendaftaranmu sudah disetujui atau hubungi pengurus.',
+  unavailable: 'Layanan masuk sedang tidak tersedia. Coba lagi beberapa saat lagi.',
+};
+
+/** Mengambil token dari fragmen #akses=… lalu menghapusnya dari bilah alamat. */
+function captureAccessToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+  const token = params.get('akses');
+  if (!token) return null;
+  window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+  return token;
+}
+
+/** Hanya izinkan jalur internal agar parameter ?next= tidak menjadi open redirect. */
+function safeNext(raw: string | null): string | undefined {
+  if (!raw || raw.length > 200) return undefined;
+  if (!raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) return undefined;
+  return raw;
+}
+
+function MasukContent() {
   const router = useRouter();
-  const [method, setMethod] = useState<'whatsapp' | 'email' | 'admin'>('whatsapp');
-  const [identifier, setIdentifier] = useState('');
-  const [passkey, setPasskey] = useState('');
-  const [error, setError] = useState('');
+  const searchParams = useSearchParams();
+  const role: LoginRole = searchParams.get('role') === 'admin' ? 'admin' : 'member';
+  const next = safeNext(searchParams.get('next'));
+  const queryError = (MANUAL_WHATSAPP_AUTH ? MANUAL_ERROR_COPY : LOGIN_ERROR_COPY)[searchParams.get('error') ?? ''] ?? '';
+  const roleHref = (target: LoginRole) => {
+    const params = new URLSearchParams();
+    if (target === 'admin') params.set('role', 'admin');
+    if (next) params.set('next', next);
+    const qs = params.toString();
+    return qs ? `/masuk?${qs}` : '/masuk';
+  };
+
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [phone, setPhone] = useState('');
+  const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [error, setError] = useState(queryError);
   const [isLoading, setIsLoading] = useState(false);
   const [activeSession, setActiveSession] = useState<ActiveSession | null>(null);
-  const [sent, setSent] = useState(false);
+  const [sessionLoaded, setSessionLoaded] = useState(false);
+  const [sentTo, setSentTo] = useState<string | null>(null);
+  const errorRef = useRef<HTMLDivElement>(null);
+  const sentHeadingRef = useRef<HTMLHeadingElement>(null);
+  const emailRef = useRef<HTMLInputElement>(null);
+
+  const shownError = error;
+  const isAdmin = role === 'admin';
+  const mode: 'email' | 'admin-password' | 'wa-token' | 'wa-info' = !MANUAL_WHATSAPP_AUTH
+    ? 'email'
+    : accessToken
+      ? 'wa-token'
+      : isAdmin
+        ? 'admin-password'
+        : 'wa-info';
+  const phoneRef = useRef<HTMLInputElement>(null);
+
+  // Token dari fragmen hanya ditangkap, tidak dipakai otomatis; fragmen langsung dihapus dari alamat.
+  useEffect(() => {
+    if (!MANUAL_WHATSAPP_AUTH) return;
+    queueMicrotask(() => {
+      const token = captureAccessToken();
+      if (token) {
+        setAccessToken(token);
+        setError('');
+      }
+    });
+  }, []);
 
   useEffect(() => {
     fetch('/api/auth')
@@ -45,60 +121,37 @@ export default function MasukPage() {
             ...data.session,
             nama: data.profile?.nama || data.session.nama,
           });
-          if (data.profile) {
-            try {
-              localStorage.setItem('ikaums_current_user_profile', JSON.stringify(data.profile));
-            } catch {}
-          }
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setSessionLoaded(true));
   }, []);
 
-  const handleLoginRole = async (
-    role: 'member' | 'admin',
-    customId?: string,
-    passcode?: string,
-    isDemoClick?: boolean
-  ) => {
+  useEffect(() => {
+    if (shownError) errorRef.current?.focus();
+  }, [shownError]);
+
+  useEffect(() => {
+    if (sentTo) sentHeadingRef.current?.focus();
+  }, [sentTo]);
+
+  const handleDemoLogin = async (demoRole: LoginRole) => {
     setIsLoading(true);
     setError('');
     try {
       const res = await fetch('/api/auth', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'login',
-          role,
-          identifier: customId || (role === 'admin' ? 'Pengurus Wilayah' : 'Alumni UMS'),
-          passkey: passcode,
-          isDemoClick: Boolean(isDemoClick),
-        }),
+        body: JSON.stringify({ action: 'demo_login', role: demoRole }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
-        setActiveSession({
-          sub: data.sub,
-          role: data.role,
-          nama: data.nama || data.profile?.nama,
-          exp: typeof data.exp === 'number' ? data.exp : Math.floor(Date.now() / 1000) + 30 * 24 * 3600,
-        });
-
-        // Bersihkan profil sesi lama di peramban agar akun tidak pernah tertukar
         try {
           localStorage.removeItem('ikaums_current_user_profile');
-          if (data.profile) {
-            localStorage.setItem('ikaums_current_user_profile', JSON.stringify(data.profile));
-          }
         } catch {}
-
-        setSent(true);
+        revalidateDashboard();
         router.refresh();
-        if (role === 'member') {
-          router.push('/app');
-        } else if (role === 'admin') {
-          router.push('/admin');
-        }
+        router.push(data.role === 'admin' ? '/admin' : '/app');
       } else {
         setError(data.error || 'Gagal masuk.');
       }
@@ -121,9 +174,9 @@ export default function MasukPage() {
         body: JSON.stringify({ action: 'logout' }),
       });
       setActiveSession(null);
-      setSent(false);
-      setIdentifier('');
-      setPasskey('');
+      setSentTo(null);
+      setEmail('');
+      revalidateDashboard();
       router.refresh();
     } catch {
       setError('Gagal keluar.');
@@ -132,22 +185,95 @@ export default function MasukPage() {
     }
   };
 
-  const requestMagicLink = async (email: string) => {
-    setIsLoading(true);
+  const finishLogin = (href: unknown) => {
+    try {
+      localStorage.removeItem('ikaums_current_user_profile');
+    } catch {}
+    revalidateDashboard();
+    const target = typeof href === 'string' && href.startsWith('/') && !href.startsWith('//') ? href : '/app';
+    window.location.assign(target);
+  };
+
+  const postLogin = async (url: string, payload: Record<string, unknown>, fallback: string) => {
     setError('');
+    setIsLoading(true);
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.href) {
+        setError(data.error || fallback);
+        setIsLoading(false);
+        return;
+      }
+      finishLogin(data.href);
+    } catch {
+      setError('Terjadi kendala jaringan saat menghubungi server.');
+      setIsLoading(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isLoading) return;
+
+    if (mode === 'wa-token') {
+      if (!normalizeIndonesianWhatsApp(phone.trim())) {
+        setError('Masukkan nomor WhatsApp Indonesia yang benar, misalnya 081234567890.');
+        phoneRef.current?.focus();
+        return;
+      }
+      await postLogin(
+        '/api/auth/manual-login',
+        { token: accessToken, whatsapp: phone.trim(), ...(next ? { next } : {}) },
+        'Tautan atau nomor WhatsApp tidak cocok. Minta tautan baru kepada pengurus.'
+      );
+      return;
+    }
+
+    if (mode === 'admin-password') {
+      const clean = email.trim().toLowerCase();
+      if (!isValidEmail(clean)) {
+        setError('Masukkan alamat email yang benar, misalnya nama@domain.com.');
+        emailRef.current?.focus();
+        return;
+      }
+      if (!password) {
+        setError('Masukkan kata sandi pengurus.');
+        return;
+      }
+      await postLogin(
+        '/api/auth/admin-password',
+        { email: clean, password, ...(next ? { next } : {}) },
+        'Email atau kata sandi tidak cocok.'
+      );
+      return;
+    }
+
+    if (mode !== 'email') return;
+    const clean = email.trim().toLowerCase();
+    if (!isValidEmail(clean)) {
+      setError('Masukkan alamat email yang benar, misalnya nama@domain.com.');
+      emailRef.current?.focus();
+      return;
+    }
+    setError('');
+    setIsLoading(true);
     try {
       const response = await fetch('/api/auth/magic-link', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email }),
+        body: JSON.stringify({ email: clean, role, ...(next ? { next } : {}) }),
       });
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        setError(data.error || 'Tautan masuk belum dapat dikirim.');
+        setError(data.error || 'Tautan masuk belum dapat dikirim. Coba lagi sebentar lagi.');
         return;
       }
-      setIdentifier(email);
-      setSent(true);
+      setSentTo(clean);
     } catch {
       setError('Terjadi kendala jaringan saat mengirim tautan masuk.');
     } finally {
@@ -155,47 +281,12 @@ export default function MasukPage() {
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const raw = identifier.trim();
 
-    if (method === 'admin') {
-      if (!passkey.trim()) {
-        setError('Masukkan kode akses / kata sandi pengurus.');
-        return;
-      }
-      await handleLoginRole('admin', raw || 'Pengurus Wilayah', passkey.trim());
-      return;
-    }
-
-    if (method === 'whatsapp') {
-      const validWa = normalizeIndonesianWhatsApp(raw);
-      if (!validWa) {
-        setError(
-          'Masukkan nomor WhatsApp yang terdaftar (misalnya 081234567890 atau +6281234567890).'
-        );
-        return;
-      }
-      setIdentifier(validWa);
-      setError('');
-      await handleLoginRole('member', validWa);
-      return;
-    }
-
-    if (method === 'email') {
-      if (!isValidEmail(raw)) {
-        setError('Masukkan alamat email yang benar, misalnya nama@domain.com.');
-        return;
-      }
-      setError('');
-      if (IS_DEMO_MODE) {
-        await handleLoginRole('member', raw);
-      } else {
-        await requestMagicLink(raw);
-      }
-      return;
-    }
-  };
+  const inputClass = `w-full min-h-[50px] sm:min-h-[52px] px-4 py-3 rounded-xl sm:rounded-2xl bg-slate-50/40 hover:bg-white text-[16px] text-[#0C2340] border transition-all shadow-2xs focus:bg-white focus:outline-hidden focus:ring-4 ${
+    shownError
+      ? 'border-red-500 focus:ring-red-200'
+      : 'border-slate-300/80 focus:border-[#0C2340] focus:ring-amber-500/15'
+  }`;
 
   return (
     <div className="min-h-screen bg-slate-50 text-[#0C2340] flex flex-col font-sans selection:bg-[#0C2340] selection:text-white">
@@ -217,16 +308,20 @@ export default function MasukPage() {
               </span>
             )}
             <h1 className="text-[clamp(1.5rem,1.25rem+1vw,1.875rem)] font-bold text-[#0C2340]">
-              {method === 'admin' ? 'Masuk Pengurus' : 'Masuk Anggota'}
+              {!sessionLoaded ? 'Akun IKA UMS' : activeSession ? 'Dashboard' : isAdmin ? 'Masuk Pengurus' : 'Masuk Anggota'}
             </h1>
-            <p className="text-sm sm:text-base text-[#475569] leading-relaxed">
-              {method === 'admin'
-                ? 'Panel internal verifikasi pendaftaran & koordinasi jadwal kopdar wilayah.'
-                : 'Akses portal Profil Saya dan Direktori Anggota terverifikasi.'}
+            <p className="text-sm sm:text-base text-[#475569] leading-relaxed" role={sessionLoaded ? undefined : 'status'}>
+              {!sessionLoaded
+                ? 'Memeriksa sesi…'
+                : activeSession
+                  ? 'Lanjutkan ke dashboard akunmu.'
+                  : isAdmin
+                    ? 'Panel internal verifikasi pendaftaran & koordinasi jadwal kopdar wilayah.'
+                    : 'Akses portal Profil Saya dan Direktori Anggota terverifikasi.'}
             </p>
           </div>
 
-          {activeSession ? (
+          {!sessionLoaded ? null : activeSession ? (
             <div className="bg-slate-50 border border-emerald-300 rounded-2xl p-5 space-y-4">
               <div className="flex items-center gap-3 text-emerald-800">
                 <CheckCircle2 className="w-5 h-5 shrink-0 text-emerald-600" />
@@ -238,24 +333,25 @@ export default function MasukPage() {
                 </div>
               </div>
 
+              {error && (
+                <div
+                  ref={errorRef}
+                  tabIndex={-1}
+                  role="alert"
+                  className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm focus:outline-hidden"
+                >
+                  {error}
+                </div>
+              )}
+
               <div className="space-y-2 pt-2">
-                {activeSession.role === 'admin' ? (
-                  <Link
-                    href="/admin"
-                    className="flex items-center justify-center gap-2 w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#0C2340] text-white text-sm font-bold hover:bg-[#08182E] transition-colors"
-                  >
-                    Buka Panel Pengurus (/admin)
-                    <ArrowRight className="w-4 h-4" />
-                  </Link>
-                ) : (
-                  <Link
-                    href="/app"
-                    className="flex items-center justify-center gap-2 w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#0C2340] text-white text-sm font-bold hover:bg-[#08182E] transition-colors"
-                  >
-                    Buka Profil Saya (/app)
-                    <ArrowRight className="w-4 h-4" />
-                  </Link>
-                )}
+                <Link
+                  href={activeSession.role === 'admin' ? '/admin' : '/app'}
+                  className="flex items-center justify-center gap-2 w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#0C2340] text-white text-sm font-bold hover:bg-[#08182E] transition-colors"
+                >
+                  Buka Dashboard
+                  <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                </Link>
 
                 <Link
                   href="/direktori"
@@ -275,194 +371,198 @@ export default function MasukPage() {
                 </button>
               </div>
             </div>
-          ) : !sent ? (
+          ) : !sentTo ? (
             <form onSubmit={handleSubmit} className="space-y-4 sm:space-y-5" noValidate>
-              {/* Pilihan Metode Masuk (3 Tab) */}
-              <div
-                className="grid grid-cols-3 gap-1.5 p-1.5 bg-slate-100 rounded-2xl"
-                role="group"
-                aria-label="Pilih metode masuk"
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMethod('whatsapp');
-                    setIdentifier('');
-                    setError('');
-                  }}
-                  className={`min-h-[46px] rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                    method === 'whatsapp'
-                      ? 'bg-[#0C2340] text-white shadow-xs'
-                      : 'text-[#0C2340] hover:bg-white/70'
-                  }`}
-                >
-                  WhatsApp
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMethod('email');
-                    setIdentifier('');
-                    setError('');
-                  }}
-                  className={`min-h-[46px] rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
-                    method === 'email'
-                      ? 'bg-[#0C2340] text-white shadow-xs'
-                      : 'text-[#0C2340] hover:bg-white/70'
-                  }`}
-                >
-                  Email
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMethod('admin');
-                    setIdentifier('');
-                    setPasskey('');
-                    setError('');
-                  }}
-                  className={`min-h-[46px] rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer flex items-center justify-center gap-1 ${
-                    method === 'admin'
-                      ? 'bg-[#0C2340] text-white shadow-xs'
-                      : 'text-[#92400E] hover:bg-white/70'
-                  }`}
-                >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  Pengurus
-                </button>
-              </div>
-
-              {error && (
+              {shownError && (
                 <div
+                  ref={errorRef}
+                  tabIndex={-1}
+                  id="login-error"
                   role="alert"
-                  className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm flex items-center gap-2"
+                  className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm flex items-center gap-2 focus:outline-hidden"
                 >
                   <AlertCircle className="w-4 h-4 shrink-0 text-red-600" />
-                  <span>{error}</span>
+                  <span>{shownError}</span>
                 </div>
               )}
 
-              {method === 'admin' ? (
-                <>
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="adminIdentifier"
-                      className="block text-sm sm:text-base font-bold text-[#0C2340]"
-                    >
-                      Nama / Jabatan Pengurus
-                    </label>
-                    <input
-                      id="adminIdentifier"
-                      type="text"
-                      placeholder="Contoh: Sekretariat Wilayah / Korwil Jaksel"
-                      value={identifier}
-                      onChange={(e) => {
-                        setIdentifier(e.target.value);
-                        if (error) setError('');
-                      }}
-                      className="w-full min-h-[50px] sm:min-h-[52px] px-4 py-3 rounded-xl sm:rounded-2xl bg-slate-50/40 hover:bg-white border border-slate-300/80 text-[16px] text-[#0C2340] focus:bg-white focus:border-[#0C2340] focus:outline-hidden focus:ring-4 focus:ring-amber-500/15 transition-all shadow-2xs"
-                    />
+              {mode === 'wa-info' && (
+                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 sm:p-5 space-y-3">
+                  <div className="flex items-start gap-3">
+                    <MessageCircle className="w-5 h-5 mt-0.5 shrink-0 text-emerald-700" aria-hidden="true" />
+                    <div className="space-y-1.5">
+                      <p className="font-bold text-[#0C2340]">Masuk lewat tautan dari pengurus</p>
+                      <p className="text-sm text-[#475569] leading-relaxed">
+                        Minta pengurus mengirim tautan masuk sekali pakai ke nomor WhatsApp yang kamu daftarkan.
+                        Setelah pendaftaranmu disetujui, buka tautan itu di perangkat ini lalu konfirmasi nomor
+                        WhatsAppmu. Tautan berlaku 15 menit.
+                      </p>
+                    </div>
                   </div>
-
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="adminPasskey"
-                      className="block text-sm sm:text-base font-bold text-[#0C2340] flex items-center gap-1.5"
-                    >
-                      <KeyRound className="w-3.5 h-3.5 text-[#92400E]" />
-                      Kode Akses Pengurus (PIN/Kata Sandi)
-                    </label>
-                    <input
-                      id="adminPasskey"
-                      type="password"
-                      required
-                      placeholder="Masukkan kode akses pengurus"
-                      value={passkey}
-                      onChange={(e) => {
-                        setPasskey(e.target.value);
-                        if (error) setError('');
-                      }}
-                      className="w-full min-h-[50px] sm:min-h-[52px] px-4 py-3 rounded-xl sm:rounded-2xl bg-slate-50/40 hover:bg-white border border-slate-300/80 text-[16px] text-[#0C2340] focus:bg-white focus:border-[#0C2340] focus:outline-hidden focus:ring-4 focus:ring-amber-500/15 transition-all shadow-2xs"
-                    />
-                    <p className="text-xs text-[#475569]">
-                      Diberikan khusus untuk koordinator wilayah &amp; pengurus terdaftar.
-                    </p>
-                  </div>
-                </>
-              ) : (
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="loginIdentifier"
-                    className="block text-sm sm:text-base font-bold text-[#0C2340]"
+                  <Link
+                    href="/kepengurusan#kontak"
+                    className="inline-flex items-center justify-center gap-2 w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#0C2340] text-white text-sm font-bold hover:bg-[#08182E] transition-colors"
                   >
-                    {method === 'whatsapp' ? 'Nomor WhatsApp Terdaftar' : 'Alamat Email Terdaftar'}
+                    Hubungi pengurus untuk meminta tautan
+                    <ArrowRight className="w-4 h-4 text-[#F59E0B]" aria-hidden="true" />
+                  </Link>
+                  <p className="text-xs text-[#475569]">
+                    Permintaan tidak terkirim otomatis dari halaman ini; hubungi pengurus langsung.
+                  </p>
+                </div>
+              )}
+
+              {mode === 'wa-token' && (
+                <div className="space-y-1.5">
+                  <label htmlFor="loginPhone" className="block text-sm sm:text-base font-bold text-[#0C2340]">
+                    Nomor WhatsApp Terdaftar
                   </label>
                   <input
-                    id="loginIdentifier"
-                    type={method === 'whatsapp' ? 'tel' : 'email'}
-                    inputMode={method === 'whatsapp' ? 'tel' : 'email'}
-                    autoComplete={method === 'whatsapp' ? 'tel' : 'email'}
+                    ref={phoneRef}
+                    id="loginPhone"
+                    name="whatsapp"
+                    type="tel"
+                    inputMode="tel"
+                    autoComplete="tel"
                     required
-                    aria-invalid={Boolean(error)}
-                    placeholder={method === 'whatsapp' ? 'Contoh: 081234567890' : 'nama@email.com'}
-                    value={identifier}
+                    aria-invalid={shownError ? 'true' : undefined}
+                    aria-describedby={shownError ? 'login-hint login-error' : 'login-hint'}
+                    placeholder="081234567890"
+                    value={phone}
                     onChange={(e) => {
-                      setIdentifier(e.target.value);
+                      setPhone(e.target.value);
                       if (error) setError('');
                     }}
-                    className={`w-full min-h-[50px] sm:min-h-[52px] px-4 py-3 rounded-xl sm:rounded-2xl bg-slate-50/40 hover:bg-white text-[16px] text-[#0C2340] border transition-all shadow-2xs focus:bg-white focus:outline-hidden focus:ring-4 ${
-                      error
-                        ? 'border-red-500 focus:ring-red-200'
-                        : 'border-slate-300/80 focus:border-[#0C2340] focus:ring-amber-500/15'
-                    }`}
+                    className={inputClass}
                   />
-                  {method === 'whatsapp' && (
-                    <p className="text-xs text-[#475569] mt-1">
-                      Gunakan nomor WhatsApp yang telah didaftarkan dan disetujui pengurus.
+                  <p id="login-hint" className="text-xs text-[#475569]">
+                    Tautan dari pengurus sudah diterima. Masukkan nomor WhatsApp yang menerima tautan itu untuk
+                    melanjutkan. Tautan hanya bisa dipakai sekali.
+                  </p>
+                </div>
+              )}
+
+              {(mode === 'email' || mode === 'admin-password') && (
+                <div className="space-y-1.5">
+                  <label htmlFor="loginEmail" className="block text-sm sm:text-base font-bold text-[#0C2340]">
+                    {isAdmin ? 'Email Pengurus' : 'Alamat Email Anggota'}
+                  </label>
+                  <input
+                    ref={emailRef}
+                    id="loginEmail"
+                    name={mode === 'admin-password' ? 'username' : 'email'}
+                    type="email"
+                    inputMode="email"
+                    autoComplete={mode === 'admin-password' ? 'username' : 'email'}
+                    required
+                    aria-invalid={shownError ? 'true' : undefined}
+                    aria-describedby={shownError ? 'login-hint login-error' : 'login-hint'}
+                    placeholder="nama@email.com"
+                    value={email}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      if (error) setError('');
+                    }}
+                    className={inputClass}
+                  />
+                  {mode === 'email' && (
+                    <p id="login-hint" className="text-xs text-[#475569]">
+                      Kami mengirim tautan masuk sekali pakai ke email yang sudah diverifikasi. Tanpa kata sandi.
                     </p>
                   )}
                 </div>
               )}
 
-              <button
-                type="submit"
-                disabled={isLoading}
-                className="w-full min-h-[52px] inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl sm:rounded-2xl bg-[#0C2340] hover:bg-[#16325C] active:scale-[0.98] text-white text-base font-bold transition-all shadow-md cursor-pointer disabled:opacity-60"
-              >
-                {isLoading ? (
-                  <>
-                    <Loader2 className="w-5 h-5 animate-spin text-[#F59E0B]" />
-                    <span>Memverifikasi...</span>
-                  </>
-                ) : method === 'admin' ? (
-                  <>
-                    <ShieldCheck className="w-4 h-4" />
-                    <span>Masuk sebagai Pengurus</span>
-                    <ArrowRight className="w-4 h-4 text-[#F59E0B]" />
-                  </>
-                ) : method === 'whatsapp' ? (
-                  <>
-                    <span>Masuk dengan WhatsApp</span>
-                    <ArrowRight className="w-4 h-4 text-[#F59E0B]" />
-                  </>
+              {mode === 'admin-password' && (
+                <div className="space-y-1.5">
+                  <label htmlFor="loginPassword" className="block text-sm sm:text-base font-bold text-[#0C2340]">
+                    Kata Sandi
+                  </label>
+                  <input
+                    id="loginPassword"
+                    name="password"
+                    type="password"
+                    autoComplete="current-password"
+                    required
+                    aria-invalid={shownError ? 'true' : undefined}
+                    aria-describedby={shownError ? 'login-hint login-error' : 'login-hint'}
+                    value={password}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      if (error) setError('');
+                    }}
+                    className={inputClass}
+                  />
+                  <p id="login-hint" className="text-xs text-[#475569]">
+                    Gunakan kata sandi pribadi akun pengurus. Jangan dibagikan ke orang lain.
+                  </p>
+                </div>
+              )}
+
+              {mode !== 'wa-info' && (
+                <button
+                  type="submit"
+                  disabled={isLoading}
+                  className="w-full min-h-[52px] inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl sm:rounded-2xl bg-[#0C2340] hover:bg-[#16325C] active:scale-[0.98] text-white text-base font-bold transition-all shadow-md cursor-pointer disabled:opacity-60"
+                >
+                  {isLoading ? (
+                    <>
+                      <Loader2 className="w-5 h-5 animate-spin text-[#F59E0B]" />
+                      <span>{mode === 'email' ? 'Mengirim tautan...' : 'Memproses...'}</span>
+                    </>
+                  ) : (
+                    <>
+                      {mode === 'email' ? (
+                        <Mail className="w-4 h-4" aria-hidden="true" />
+                      ) : (
+                        <KeyRound className="w-4 h-4" aria-hidden="true" />
+                      )}
+                      <span>
+                        {mode === 'email'
+                          ? 'Kirim tautan masuk'
+                          : mode === 'wa-token'
+                            ? 'Masuk dengan tautan'
+                            : 'Masuk sebagai pengurus'}
+                      </span>
+                      <ArrowRight className="w-4 h-4 text-[#F59E0B]" aria-hidden="true" />
+                    </>
+                  )}
+                </button>
+              )}
+
+              <div className="pt-3 border-t border-slate-200 text-center space-y-2">
+                {isAdmin ? (
+                  <p className="text-sm text-[#475569]">
+                    Bukan pengurus?{' '}
+                    <Link
+                      href={roleHref('member')}
+                      className="font-bold text-[#0C2340] hover:text-[#92400E] underline underline-offset-4"
+                    >
+                      Masuk sebagai anggota
+                    </Link>
+                  </p>
                 ) : (
                   <>
-                    <span>Kirim tautan masuk email</span>
-                    <ArrowRight className="w-4 h-4 text-[#F59E0B]" />
+                    <p className="text-sm text-[#475569]">
+                      Belum terdaftar?{' '}
+                      <Link
+                        href="/gabung"
+                        className="font-bold text-[#0C2340] hover:text-[#92400E] underline underline-offset-4"
+                      >
+                        Daftar jadi anggota
+                      </Link>
+                    </p>
+                    <p className="text-xs text-[#475569]">
+                      <Link
+                        href={roleHref('admin')}
+                        className="inline-flex items-center gap-1 min-h-[32px] font-semibold text-[#92400E] hover:underline underline-offset-4"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                        Masuk sebagai pengurus
+                      </Link>
+                    </p>
                   </>
                 )}
-              </button>
-
-              <div className="pt-3 border-t border-slate-200 text-center">
-                <p className="text-sm text-[#475569]">
-                  Belum pernah mengisi pendataan?{' '}
-                  <Link
-                    href="/gabung"
-                    className="font-bold text-[#0C2340] hover:text-[#92400E] underline underline-offset-4"
-                  >
-                    Daftar jadi anggota
-                  </Link>
-                </p>
               </div>
 
               {IS_DEMO_MODE && (
@@ -474,7 +574,7 @@ export default function MasukPage() {
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      onClick={() => handleLoginRole('member', 'demo-alumni', undefined, true)}
+                      onClick={() => handleDemoLogin('member')}
                       disabled={isLoading}
                       className="min-h-[44px] px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-[#0C2340] transition-colors cursor-pointer flex items-center justify-center gap-1.5"
                     >
@@ -483,7 +583,7 @@ export default function MasukPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleLoginRole('admin', 'demo-pengurus', undefined, true)}
+                      onClick={() => handleDemoLogin('admin')}
                       disabled={isLoading}
                       className="min-h-[44px] px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-[#0C2340] transition-colors cursor-pointer flex items-center justify-center gap-1.5"
                     >
@@ -495,42 +595,42 @@ export default function MasukPage() {
               )}
             </form>
           ) : (
-            <div className="bg-white border border-emerald-200 rounded-xl p-5 text-center space-y-3">
-              <CheckCircle2 className="w-8 h-8 text-emerald-700 mx-auto" />
-              <h2 className="text-lg font-bold text-[#0C2340]">
+            <div role="status" className="bg-white border border-emerald-200 rounded-xl p-5 text-center space-y-3">
+              <CheckCircle2 className="w-8 h-8 text-emerald-700 mx-auto" aria-hidden="true" />
+              <h2
+                ref={sentHeadingRef}
+                tabIndex={-1}
+                className="text-lg font-bold text-[#0C2340] focus:outline-hidden"
+              >
                 Cek email kamu
               </h2>
               <p className="text-base text-[#475569] leading-[1.6]">
-                Jika alamat email tersebut terdaftar dan sudah disetujui, tautan masuk telah dikirim untuk{' '}
-                <strong>
-                  {identifier || (method === 'admin' ? 'Pengurus Wilayah' : 'Alumni UMS')}
-                </strong>
-                .
+                Jika <strong className="break-all">{sentTo}</strong> terdaftar dan sudah disetujui, tautan masuk akan dikirim. Tautan berlaku singkat dan hanya sekali pakai. Cek juga folder spam.
               </p>
 
               <div className="space-y-2 pt-2">
-                {method === 'admin' ? (
-                  <Link
-                    href="/admin"
-                    className="inline-flex items-center justify-center gap-2 w-full min-h-[48px] px-4 py-2.5 rounded-lg bg-[#0C2340] text-white text-base font-semibold hover:bg-[#08182E] transition-colors"
-                  >
-                    Buka Panel Pengurus (/admin)
-                    <ArrowRight className="w-4 h-4" />
-                  </Link>
-                ) : (
-                  <Link
-                    href="/app"
-                    className="inline-flex items-center justify-center gap-2 w-full min-h-[48px] px-4 py-2.5 rounded-lg bg-[#0C2340] text-white text-base font-semibold hover:bg-[#08182E] transition-colors"
-                  >
-                    Buka Profil Saya (/app)
-                    <ArrowRight className="w-4 h-4" />
-                  </Link>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSentTo(null);
+                    setError('');
+                    setTimeout(() => emailRef.current?.focus(), 0);
+                  }}
+                  className="inline-flex items-center justify-center gap-2 w-full min-h-[48px] px-4 py-2.5 rounded-lg bg-[#0C2340] text-white text-base font-semibold hover:bg-[#08182E] transition-colors cursor-pointer"
+                >
+                  Tidak menerima? Kirim ulang atau ganti email
+                </button>
                 <Link
-                  href="/direktori"
+                  href="/kepengurusan#kontak"
                   className="inline-flex items-center justify-center gap-2 w-full min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 bg-white text-[#0C2340] text-sm font-semibold hover:bg-slate-100 transition-colors"
                 >
-                  Buka Daftar Anggota (/direktori)
+                  Hubungi pengurus untuk verifikasi
+                </Link>
+                <Link
+                  href="/gabung"
+                  className="inline-flex items-center justify-center w-full min-h-[44px] px-4 py-2 text-sm font-semibold text-[#0C2340] hover:text-[#92400E] underline underline-offset-4"
+                >
+                  Belum mendaftar? Daftar jadi anggota
                 </Link>
               </div>
             </div>
@@ -540,5 +640,13 @@ export default function MasukPage() {
 
       <Footer />
     </div>
+  );
+}
+
+export default function MasukPage() {
+  return (
+    <Suspense fallback={null}>
+      <MasukContent />
+    </Suspense>
   );
 }

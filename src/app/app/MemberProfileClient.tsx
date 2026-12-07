@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import { Navbar, Footer } from '@/components/Navigation';
+import { revalidateDashboard } from '@/components/MembershipAction';
 import {
   Dialog,
   DialogContent,
@@ -17,10 +18,11 @@ import {
   ANGKATAN_OPTIONS,
   WILAYAH_JABODETABEK,
   normalizeIndonesianWhatsApp,
-  isValidEmail,
 } from '@/data/ums-prodi';
 import type { AgendaItem } from '@/lib/cms-store';
+import { MANUAL_WHATSAPP_AUTH } from '@/lib/config';
 import {
+  AlertCircle,
   ArrowRight,
   Bell,
   Briefcase,
@@ -30,9 +32,11 @@ import {
   ChevronRight,
   Copy,
   GraduationCap,
+  Loader2,
   LogOut,
   MapPin,
   Pencil,
+  RefreshCw,
   Search,
   ShieldCheck,
   Sparkles,
@@ -55,26 +59,134 @@ interface UserProfileData {
   idAnggota?: string;
 }
 
-const activityItems = [
-  {
-    title: 'Profil anggota siap digunakan',
-    detail: 'Informasi identitas, program studi, dan domisili aktif tersimpan.',
-    icon: CheckCircle2,
-    badge: 'Lengkap',
-  },
-  {
-    title: 'Direktori anggota menanti persetujuanmu',
-    detail: 'Sesuaikan pengaturan agar rekan satu angkatan mudah menemukanmu.',
-    icon: Users,
-    badge: 'Terkendali',
-  },
-  {
-    title: 'Jaringan korwil Jabodetabek',
-    detail: 'Terhubung dengan perwakilan alumni di wilayah tempat tinggalmu.',
-    icon: MapPin,
-    badge: 'Aktif',
-  },
-];
+type ProfileStatus = 'loading' | 'ready' | 'unauthenticated' | 'error';
+type PrefKey = 'tampilDiDirektori' | 'siapMentoring';
+type SaveResult = { ok: true; profile: UserProfileData } | { ok: false; error: string };
+
+// Kunci lama yang pernah menyimpan data pribadi di peramban; hanya dihapus, tidak pernah dibaca.
+const LEGACY_PROFILE_KEY = 'ikaums_current_user_profile';
+
+function isProfile(value: unknown): value is UserProfileData {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    'nama' in value &&
+    typeof value.nama === 'string'
+  );
+}
+
+/** Kirim pembaruan profil; sukses hanya bila server menjawab 2xx dan mengembalikan profil terbaru. */
+async function submitProfileUpdate(profile: Record<string, unknown>): Promise<SaveResult> {
+  try {
+    const res = await fetch('/api/auth', {
+      method: 'POST',
+      cache: 'no-store',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'update_profile', profile }),
+    });
+    const data = (await res.json().catch(() => null)) as { profile?: unknown; error?: unknown } | null;
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: typeof data?.error === 'string' ? data.error : 'Perubahan belum tersimpan. Coba lagi.',
+      };
+    }
+    if (!isProfile(data?.profile)) {
+      return {
+        ok: false,
+        error: 'Server tidak mengirim profil terbaru, sehingga perubahan belum dapat dipastikan. Muat ulang halaman lalu periksa kembali.',
+      };
+    }
+    return { ok: true, profile: data.profile };
+  } catch {
+    return { ok: false, error: 'Koneksi bermasalah. Perubahan belum tersimpan.' };
+  }
+}
+
+function fieldClass(invalid: boolean, readOnly = false) {
+  return `w-full min-h-[44px] px-3.5 py-2 text-base sm:text-sm rounded-lg border focus:ring-2 focus:outline-hidden ${
+    invalid
+      ? 'border-rose-500 bg-rose-50/40 text-slate-900 focus:border-rose-600 focus:ring-rose-600/15'
+      : readOnly
+      ? 'border-slate-200 bg-slate-100 text-slate-600 cursor-not-allowed'
+      : 'border-slate-300 bg-white text-slate-900 focus:border-[#0C2340] focus:ring-[#0C2340]/10'
+  }`;
+}
+
+interface PrivacySwitchProps {
+  id: string;
+  label: string;
+  description: string;
+  checked: boolean;
+  statusText: string;
+  statusTone: string;
+  trackOn: string;
+  pending: boolean;
+  blocked: boolean;
+  onToggle: () => void;
+}
+
+function PrivacySwitch({
+  id,
+  label,
+  description,
+  checked,
+  statusText,
+  statusTone,
+  trackOn,
+  pending,
+  blocked,
+  onToggle,
+}: PrivacySwitchProps) {
+  const inactive = blocked || pending;
+  return (
+    <div className="flex items-start justify-between gap-4 rounded-xl border border-slate-200 p-4 transition-colors hover:border-slate-300">
+      <div className="min-w-0 pr-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span id={`${id}-label`} className="block text-sm font-bold text-[#0C2340]">
+            {label}
+          </span>
+          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${statusTone}`}>{statusText}</span>
+          {pending && (
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600">
+              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+              Menyimpan…
+            </span>
+          )}
+        </div>
+        <p id={`${id}-desc`} className="mt-1 text-xs text-[#475569] leading-relaxed">
+          {description}
+        </p>
+      </div>
+
+      <button
+        type="button"
+        role="switch"
+        id={id}
+        aria-checked={checked}
+        aria-labelledby={`${id}-label`}
+        aria-describedby={`${id}-desc`}
+        aria-busy={pending}
+        aria-disabled={inactive}
+        onClick={() => {
+          if (!inactive) onToggle();
+        }}
+        className={`relative inline-flex h-7 w-12 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C2340] ${
+          inactive ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'
+        } ${checked ? trackOn : 'bg-slate-300'}`}
+      >
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
+            checked ? 'translate-x-5' : 'translate-x-0'
+          }`}
+        />
+      </button>
+    </div>
+  );
+}
 
 interface MemberProfileClientProps {
   initialAgendas?: AgendaItem[];
@@ -119,81 +231,71 @@ export default function MemberProfileClient({
 }: MemberProfileClientProps = {}) {
   const router = useRouter();
   const [userProfile, setUserProfile] = useState<UserProfileData | null>(null);
+  const [profileStatus, setProfileStatus] = useState<ProfileStatus>('loading');
   const [agendas, setAgendas] = useState<AgendaItem[]>(initialAgendas);
-  const [tampilDiDirektori, setTampilDiDirektori] = useState(true);
-  const [terbukaMentoring, setTerbukaMentoring] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [pageError, setPageError] = useState<string | null>(null);
+  const [prefError, setPrefError] = useState<string | null>(null);
+  const [savingPref, setSavingPref] = useState<PrefKey | null>(null);
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
-  const [isLoadingProfile, setIsLoadingProfile] = useState(true);
+  const saveLockRef = useRef(false);
+  const [loadKey, setLoadKey] = useState(0);
+  const generalErrorRef = useRef<HTMLDivElement | null>(null);
 
   // Modal Edit Profil State
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editForm, setEditForm] = useState({
     nama: '',
-    prodi: 'Teknik Informatika',
-    angkatan: '2015',
-    wilayah: 'Jakarta Selatan',
+    prodi: '',
+    angkatan: '',
+    wilayah: '',
     pekerjaan: '',
     perusahaan: '',
     whatsapp: '',
-    email: '',
-    fotoUrl: '',
   });
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
 
-  // Muat profil akun yang sedang login dari server
+  const isLoadingProfile = profileStatus === 'loading';
+
+  // Profil hanya berasal dari server. Hapus (tanpa membaca) salinan lama di peramban.
   useEffect(() => {
-    let isSubscribed = true;
-    fetch('/api/auth')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!isSubscribed) return;
-        if (data?.authenticated && data?.profile) {
+    try {
+      localStorage.removeItem(LEGACY_PROFILE_KEY);
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/api/auth', { cache: 'no-store', credentials: 'same-origin', signal: controller.signal })
+      .then(async (res) => {
+        const data = res.ok
+          ? ((await res.json().catch(() => null)) as { authenticated?: boolean; profile?: unknown } | null)
+          : null;
+        if (controller.signal.aborted) return;
+        if (!data) {
+          setProfileStatus('error');
+        } else if (data.authenticated === false) {
+          setUserProfile(null);
+          setProfileStatus('unauthenticated');
+        } else if (data.authenticated && isProfile(data.profile)) {
           setUserProfile(data.profile);
-          if (typeof data.profile.tampilDiDirektori === 'boolean') {
-            setTampilDiDirektori(data.profile.tampilDiDirektori);
-          }
-          if (typeof data.profile.siapMentoring === 'boolean') {
-            setTerbukaMentoring(data.profile.siapMentoring);
-          }
-          try {
-            localStorage.setItem('ikaums_current_user_profile', JSON.stringify(data.profile));
-          } catch {}
+          setProfileStatus('ready');
         } else {
-          // Fallback lokal jika sesi belum menyediakan profile penuh
-          try {
-            const stored = localStorage.getItem('ikaums_current_user_profile');
-            if (stored) {
-              const parsed = JSON.parse(stored) as UserProfileData;
-              setUserProfile(parsed);
-              if (typeof parsed.tampilDiDirektori === 'boolean') {
-                setTampilDiDirektori(parsed.tampilDiDirektori);
-              }
-              if (typeof parsed.siapMentoring === 'boolean') {
-                setTerbukaMentoring(parsed.siapMentoring);
-              }
-            }
-          } catch {}
+          setProfileStatus('error');
         }
       })
       .catch(() => {
-        try {
-          const stored = localStorage.getItem('ikaums_current_user_profile');
-          if (stored) {
-            const parsed = JSON.parse(stored) as UserProfileData;
-            setUserProfile(parsed);
-          }
-        } catch {}
-      })
-      .finally(() => {
-        if (isSubscribed) setIsLoadingProfile(false);
+        if (!controller.signal.aborted) setProfileStatus('error');
       });
+    return () => controller.abort();
+  }, [loadKey]);
 
-    return () => {
-      isSubscribed = false;
-    };
-  }, []);
+  const handleRetryLoad = () => {
+    setProfileStatus('loading');
+    setLoadKey((k) => k + 1);
+  };
 
   // Auto-dismiss notice after 4 seconds
   useEffect(() => {
@@ -220,188 +322,232 @@ export default function MemberProfileClient({
     };
   }, []);
 
-  const displayName = userProfile?.nama || (isLoadingProfile ? 'Memuat profil...' : 'Alumni UMS');
-  const firstName = displayName.split(' ')[0] || 'Alumni';
+  const tampilDiDirektori = userProfile?.tampilDiDirektori === true;
+  const terbukaMentoring = userProfile?.siapMentoring === true;
+  const profileReady = profileStatus === 'ready' && userProfile !== null;
+  const formBusy = isSavingProfile || savingPref !== null;
+
+  const displayName = userProfile?.nama || (isLoadingProfile ? 'Memuat profil…' : 'Profil belum tersedia');
+  const firstName = userProfile?.nama ? userProfile.nama.trim().split(/\s+/)[0] : 'Alumni';
   const displayAngkatan = userProfile?.angkatan ? String(userProfile.angkatan) : '';
-  const displayProdi = userProfile?.prodi || (isLoadingProfile ? '...' : 'Alumni UMS');
-  const displayProdiAngkatan = displayAngkatan
-    ? `${displayProdi} ’${displayAngkatan.slice(-2)}`
-    : displayProdi;
+  const displayProdi = userProfile?.prodi || (isLoadingProfile ? 'Memuat…' : 'Belum tersedia');
+  const displayProdiAngkatan =
+    userProfile?.prodi && displayAngkatan
+      ? `${userProfile.prodi} ’${displayAngkatan.slice(-2)}`
+      : displayProdi;
   const displayPekerjaan = userProfile?.pekerjaan
     ? `${userProfile.pekerjaan}${userProfile.perusahaan ? ` di ${userProfile.perusahaan}` : ''}`
     : userProfile?.perusahaan
-    ? `Profesional di ${userProfile.perusahaan}`
+    ? userProfile.perusahaan
     : isLoadingProfile
-    ? 'Memuat...'
-    : 'Alumni Profesional';
-  const displayWilayah = userProfile?.wilayah || (isLoadingProfile ? '...' : 'Jabodetabek');
+    ? 'Memuat…'
+    : 'Belum diisi';
+  const displayWilayah = userProfile?.wilayah || (isLoadingProfile ? 'Memuat…' : 'Belum tersedia');
   const displayFoto = userProfile?.fotoUrl;
   const isCustomFoto = Boolean(displayFoto?.startsWith('data:'));
 
-  const nameParts = displayName.trim().split(/\s+/).filter(Boolean);
+  const nameParts = (userProfile?.nama ?? '').trim().split(/\s+/).filter(Boolean);
   const avatarInitials =
     nameParts.length >= 2
       ? `${nameParts[0][0]}${nameParts[nameParts.length - 1][0]}`.toUpperCase()
-      : (nameParts[0]?.slice(0, 2) || 'AL').toUpperCase();
+      : nameParts[0]
+      ? nameParts[0].slice(0, 2).toUpperCase()
+      : '?';
 
-  const memberId =
-    userProfile?.idAnggota ||
-    (displayAngkatan
-      ? `UMS-JBD-${displayAngkatan.slice(-2)}${Math.abs(
-          (displayName.length * 37 + (Number(displayAngkatan) || 0) * 13) % 900 + 100
-        )}`
-      : 'UMS-JBD-ALUMNI');
+  const memberId = userProfile?.idAnggota || null;
 
-  const handleToggleDirektori = async () => {
-    const nextVal = !tampilDiDirektori;
-    setTampilDiDirektori(nextVal);
-    const updated = { ...(userProfile || {}), tampilDiDirektori: nextVal };
-    setUserProfile(updated);
-    try {
-      localStorage.setItem('ikaums_current_user_profile', JSON.stringify(updated));
-      await fetch('/api/auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'update_profile',
-          profile: { tampilDiDirektori: nextVal },
-        }),
-      });
-    } catch {
-      // Abaikan bila storage/jaringan gagal
+  const missingProfileFields = [
+    !userProfile?.pekerjaan && 'pekerjaan',
+    !userProfile?.perusahaan && 'instansi',
+    !userProfile?.whatsapp && 'nomor WhatsApp',
+  ].filter((item): item is string => Boolean(item));
+
+  const activityItems: {
+    title: string;
+    detail: string;
+    icon: typeof CheckCircle2;
+    badge: string;
+  }[] = !profileReady
+    ? [
+        {
+          title: 'Profil anggota belum dapat ditampilkan',
+          detail: 'Ringkasan aktivitas muncul setelah profil berhasil dimuat dari server.',
+          icon: AlertCircle,
+          badge: 'Menunggu',
+        },
+      ]
+    : [
+        {
+          title: missingProfileFields.length === 0 ? 'Data profil terisi' : 'Lengkapi profilmu',
+          detail:
+            missingProfileFields.length === 0
+              ? 'Identitas, pekerjaan, dan kontak sudah tercatat.'
+              : `Belum diisi: ${missingProfileFields.join(', ')}. Lengkapi lewat Edit Profil.`,
+          icon: CheckCircle2,
+          badge: missingProfileFields.length === 0 ? 'Lengkap' : 'Perlu dilengkapi',
+        },
+        {
+          title: tampilDiDirektori ? 'Profilmu tampil di direktori' : 'Profilmu disembunyikan dari direktori',
+          detail: 'Atur visibilitas lewat pengaturan privasi di halaman ini.',
+          icon: Users,
+          badge: tampilDiDirektori ? 'Tampil' : 'Disembunyikan',
+        },
+        {
+          title: userProfile?.wilayah ? `Wilayah: ${userProfile.wilayah}` : 'Wilayah belum dipilih',
+          detail: 'Lihat peta korwil untuk menemukan perwakilan alumni di sekitarmu.',
+          icon: MapPin,
+          badge: userProfile?.wilayah ? 'Tercatat' : 'Belum diisi',
+        },
+      ];
+
+  const handleTogglePref = async (key: PrefKey) => {
+    if (!userProfile || saveLockRef.current) return;
+    saveLockRef.current = true;
+    setSavingPref(key);
+    setPrefError(null);
+    setSavedNotice(null);
+    const result = await submitProfileUpdate({ [key]: !userProfile[key] });
+    saveLockRef.current = false;
+    setSavingPref(null);
+    if (!result.ok) {
+      setPrefError(result.error);
+      return;
     }
+    setUserProfile(result.profile);
+    const on = result.profile[key] === true;
     setSavedNotice(
-      nextVal
-        ? 'Preferensi disimpan: Profil kini dapat dicari di Direktori Anggota.'
-        : 'Preferensi disimpan: Profil kini disembunyikan dari Direktori Anggota.'
-    );
-  };
-
-  const handleToggleMentoring = async () => {
-    const nextVal = !terbukaMentoring;
-    setTerbukaMentoring(nextVal);
-    const updated = { ...(userProfile || {}), siapMentoring: nextVal };
-    setUserProfile(updated);
-    try {
-      localStorage.setItem('ikaums_current_user_profile', JSON.stringify(updated));
-      await fetch('/api/auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'update_profile',
-          profile: { siapMentoring: nextVal },
-        }),
-      });
-    } catch {
-      // Abaikan bila storage/jaringan gagal
-    }
-    setSavedNotice(
-      nextVal
-        ? 'Preferensi disimpan: Status kesediaan mentoring alumni diaktifkan.'
-        : 'Preferensi disimpan: Status kesediaan mentoring alumni dinonaktifkan.'
+      key === 'tampilDiDirektori'
+        ? on
+          ? 'Tersimpan: profilmu kini tampil di Direktori Anggota.'
+          : 'Tersimpan: profilmu kini disembunyikan dari Direktori Anggota.'
+        : on
+        ? 'Tersimpan: status kesediaan mentoring diaktifkan.'
+        : 'Tersimpan: status kesediaan mentoring dinonaktifkan.'
     );
   };
 
   const handleCopyMemberId = () => {
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      navigator.clipboard.writeText(memberId).then(() => {
+    if (!memberId || typeof navigator === 'undefined' || !navigator.clipboard) {
+      setPageError('ID Anggota belum dapat disalin di perangkat ini. Salin manual dari kartu.');
+      return;
+    }
+    navigator.clipboard
+      .writeText(memberId)
+      .then(() => {
         setCopiedId(true);
         setTimeout(() => setCopiedId(false), 2000);
+        setPageError(null);
         setSavedNotice(`ID Anggota ${memberId} berhasil disalin ke papan klip.`);
-      });
-    }
+      })
+      .catch(() => setPageError('ID Anggota belum dapat disalin. Salin manual dari kartu.'));
   };
 
   const handleOpenEditModal = () => {
+    if (!userProfile) return;
     setEditForm({
-      nama: userProfile?.nama || (displayName !== 'Alumni UMS' ? displayName : ''),
-      prodi: userProfile?.prodi || (displayProdi !== 'Alumni UMS' ? displayProdi : 'Teknik Informatika'),
-      angkatan: String(userProfile?.angkatan || displayAngkatan || '2015'),
-      wilayah: userProfile?.wilayah || (displayWilayah !== 'Jabodetabek' ? displayWilayah : 'Jakarta Selatan'),
-      pekerjaan: userProfile?.pekerjaan || '',
-      perusahaan: userProfile?.perusahaan || '',
-      whatsapp: userProfile?.whatsapp || '',
-      email: userProfile?.email || '',
-      fotoUrl: userProfile?.fotoUrl || '',
+      nama: userProfile.nama || '',
+      prodi: userProfile.prodi || '',
+      angkatan: userProfile.angkatan ? String(userProfile.angkatan) : '',
+      wilayah: userProfile.wilayah || '',
+      pekerjaan: userProfile.pekerjaan || '',
+      perusahaan: userProfile.perusahaan || '',
+      whatsapp: userProfile.whatsapp || '',
     });
     setFormErrors({});
     setIsEditModalOpen(true);
   };
 
+  const focusFirstError = (errors: Record<string, string>) => {
+    requestAnimationFrame(() => {
+      if (errors.general) {
+        generalErrorRef.current?.focus();
+        return;
+      }
+      const first = (['nama', 'whatsapp'] as const).find((key) => errors[key]);
+      if (first) document.getElementById(first === 'nama' ? 'edit-nama' : 'edit-wa')?.focus();
+    });
+  };
+
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!userProfile || saveLockRef.current) return;
     const errors: Record<string, string> = {};
+    const nama = editForm.nama.trim();
+    const waInput = MANUAL_WHATSAPP_AUTH ? '' : editForm.whatsapp.trim();
+    const normalizedWa = waInput ? normalizeIndonesianWhatsApp(waInput) : null;
 
-    if (!editForm.nama.trim()) {
-      errors.nama = 'Nama lengkap wajib diisi.';
+    if (nama.length < 3) {
+      errors.nama = 'Nama lengkap wajib diisi, minimal 3 karakter.';
     }
-
-    if (editForm.whatsapp.trim()) {
-      const validWa = normalizeIndonesianWhatsApp(editForm.whatsapp);
-      if (!validWa) {
-        errors.whatsapp = 'Format nomor WhatsApp tidak valid. Masukkan nomor dengan awalan 08 atau +62.';
-      }
-    }
-
-    if (editForm.email.trim() && !isValidEmail(editForm.email)) {
-      errors.email = 'Format alamat email tidak valid.';
+    if (waInput && !normalizedWa) {
+      errors.whatsapp = 'Format nomor WhatsApp tidak valid. Masukkan nomor dengan awalan 08 atau +62.';
+    } else if (!MANUAL_WHATSAPP_AUTH && !waInput && userProfile.whatsapp) {
+      errors.whatsapp = 'Nomor WhatsApp tidak dapat dikosongkan. Isi nomor baru untuk mengganti.';
     }
 
     if (Object.keys(errors).length > 0) {
       setFormErrors(errors);
+      focusFirstError(errors);
       return;
     }
 
-    try {
-      const updated: UserProfileData = {
-        ...(userProfile || {}),
-        nama: editForm.nama.trim(),
-        prodi: editForm.prodi,
-        angkatan: editForm.angkatan,
-        wilayah: editForm.wilayah,
-        pekerjaan: editForm.pekerjaan.trim() || undefined,
-        perusahaan: editForm.perusahaan.trim() || undefined,
-        whatsapp: editForm.whatsapp.trim() ? normalizeIndonesianWhatsApp(editForm.whatsapp)! : undefined,
-        email: editForm.email.trim() || undefined,
-        fotoUrl: editForm.fotoUrl.trim() || undefined,
-        tampilDiDirektori,
-        siapMentoring: terbukaMentoring,
-      };
-
-      setUserProfile(updated);
-      try {
-        localStorage.setItem('ikaums_current_user_profile', JSON.stringify(updated));
-        await fetch('/api/auth', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'update_profile',
-            profile: updated,
-          }),
-        });
-      } catch {}
-
-      setIsEditModalOpen(false);
-      setSavedNotice('Profil anggota berhasil diperbarui.');
-    } catch {
-      setFormErrors({ general: 'Gagal menyimpan perubahan ke memori peramban.' });
+    // Kirim hanya kolom yang berubah dan diizinkan server.
+    const changes: Record<string, string> = {};
+    if (nama !== (userProfile.nama || '')) changes.nama = nama;
+    if (editForm.prodi && editForm.prodi !== (userProfile.prodi || '')) changes.prodi = editForm.prodi;
+    if (editForm.angkatan && editForm.angkatan !== String(userProfile.angkatan ?? '')) {
+      changes.angkatan = editForm.angkatan;
     }
+    if (editForm.wilayah && editForm.wilayah !== (userProfile.wilayah || '')) changes.wilayah = editForm.wilayah;
+    const pekerjaan = editForm.pekerjaan.trim();
+    const perusahaan = editForm.perusahaan.trim();
+    if (pekerjaan !== (userProfile.pekerjaan || '')) changes.pekerjaan = pekerjaan;
+    if (perusahaan !== (userProfile.perusahaan || '')) changes.perusahaan = perusahaan;
+    if (normalizedWa && normalizedWa !== (userProfile.whatsapp || '')) changes.whatsapp = normalizedWa;
+
+    if (Object.keys(changes).length === 0) {
+      setIsEditModalOpen(false);
+      setSavedNotice('Tidak ada perubahan pada profil.');
+      return;
+    }
+
+    saveLockRef.current = true;
+    setIsSavingProfile(true);
+    setFormErrors({});
+    const result = await submitProfileUpdate(changes);
+    saveLockRef.current = false;
+    setIsSavingProfile(false);
+
+    if (!result.ok) {
+      const failed = { general: result.error };
+      setFormErrors(failed);
+      focusFirstError(failed);
+      return;
+    }
+    setUserProfile(result.profile);
+    setIsEditModalOpen(false);
+    setSavedNotice('Profil anggota berhasil diperbarui.');
   };
 
   const handleLogout = async () => {
+    if (isLoggingOut) return;
     setIsLoggingOut(true);
+    setPageError(null);
     try {
-      try {
-        localStorage.removeItem('ikaums_current_user_profile');
-      } catch {}
-      await fetch('/api/auth', {
+      const res = await fetch('/api/auth', {
         method: 'POST',
+        cache: 'no-store',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'logout' }),
       });
-      router.push('/masuk');
+      if (!res.ok) throw new Error('logout-failed');
+      revalidateDashboard();
+      router.replace('/masuk');
+      router.refresh();
     } catch {
-      router.push('/masuk');
+      setPageError('Sesi belum dapat diakhiri. Coba keluar lagi.');
+      setIsLoggingOut(false);
     }
   };
 
@@ -451,14 +597,18 @@ export default function MemberProfileClient({
                 </nav>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-200">
-                    <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" aria-hidden="true" />
-                    Anggota Terverifikasi
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/30 bg-amber-400/10 px-3 py-1 text-xs font-semibold text-amber-200">
-                    <MapPin className="h-3 w-3 text-[#F59E0B]" aria-hidden="true" />
-                    <span>{displayWilayah}</span>
-                  </span>
+                  {profileReady && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-200">
+                      <span className="h-2 w-2 rounded-full bg-emerald-400" aria-hidden="true" />
+                      Anggota Terverifikasi
+                    </span>
+                  )}
+                  {userProfile?.wilayah && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/30 bg-amber-400/10 px-3 py-1 text-xs font-semibold text-amber-200">
+                      <MapPin className="h-3 w-3 text-[#F59E0B]" aria-hidden="true" />
+                      <span>{userProfile.wilayah}</span>
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -484,7 +634,8 @@ export default function MemberProfileClient({
                   <button
                     type="button"
                     onClick={handleOpenEditModal}
-                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#F59E0B] hover:bg-[#FBBF24] px-4 py-2 text-xs sm:text-sm font-bold text-[#0C2340] shadow-sm transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+                    disabled={!profileReady}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#F59E0B] hover:bg-[#FBBF24] px-4 py-2 text-xs sm:text-sm font-bold text-[#0C2340] shadow-sm transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
                   >
                     <Pencil className="h-4 w-4" aria-hidden="true" />
                     <span>Edit Profil</span>
@@ -501,17 +652,88 @@ export default function MemberProfileClient({
                   <button
                     type="button"
                     onClick={handleLogout}
-                    disabled={isLoggingOut}
-                    className="col-span-2 sm:col-span-1 inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-rose-400/30 bg-rose-500/10 hover:bg-rose-500/20 px-3.5 py-2 text-xs sm:text-sm font-semibold text-rose-200 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+                    aria-disabled={isLoggingOut}
+                    className="col-span-2 sm:col-span-1 inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-rose-400/30 bg-rose-500/10 hover:bg-rose-500/20 px-3.5 py-2 text-xs sm:text-sm font-semibold text-rose-200 transition-colors cursor-pointer aria-disabled:cursor-wait aria-disabled:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
                     title="Keluar dari sesi akun"
                   >
-                    <LogOut className="h-4 w-4" aria-hidden="true" />
-                    <span>Keluar</span>
+                    {isLoggingOut ? (
+                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <LogOut className="h-4 w-4" aria-hidden="true" />
+                    )}
+                    <span>{isLoggingOut ? 'Mengeluarkan…' : 'Keluar'}</span>
                   </button>
                 </div>
               </div>
             </div>
           </section>
+
+          {/* Status profil: memuat / gagal / belum masuk */}
+          {profileStatus === 'loading' && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700"
+            >
+              <Loader2 className="h-5 w-5 shrink-0 animate-spin text-[#0C2340]" aria-hidden="true" />
+              <span className="font-medium">Memuat profil anggota…</span>
+            </div>
+          )}
+          {profileStatus === 'error' && (
+            <div
+              role="alert"
+              className="flex flex-col gap-3 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-sm text-rose-900 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-700" aria-hidden="true" />
+                <span className="font-medium">
+                  Profil belum dapat dimuat dari server. Data yang tampil belum tentu terbaru; coba lagi.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleRetryLoad}
+                className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-lg border border-rose-400 bg-white px-4 py-2 text-sm font-bold text-rose-800 hover:bg-rose-100 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-800"
+              >
+                <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                Coba lagi
+              </button>
+            </div>
+          )}
+          {profileStatus === 'unauthenticated' && (
+            <div
+              role="alert"
+              className="flex flex-col gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <span className="font-medium">Sesi anggota tidak ditemukan atau sudah berakhir. Masuk kembali untuk melihat profilmu.</span>
+              <Link
+                href="/masuk"
+                className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-lg bg-[#0C2340] px-4 py-2 text-sm font-bold text-white hover:bg-[#16325C] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C2340]"
+              >
+                Masuk
+              </Link>
+            </div>
+          )}
+
+          {pageError && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-3 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-sm text-rose-900"
+            >
+              <div className="flex items-center gap-2.5">
+                <AlertCircle className="h-5 w-5 shrink-0 text-rose-700" aria-hidden="true" />
+                <span className="font-medium">{pageError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPageError(null)}
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-rose-700 hover:text-rose-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-800"
+                aria-label="Tutup pesan kesalahan"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          )}
 
           {/* Toast Notification Alert */}
           {savedNotice && (
@@ -520,16 +742,16 @@ export default function MemberProfileClient({
               className="flex items-center justify-between gap-3 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-900 shadow-xs animate-in fade-in duration-200"
             >
               <div className="flex items-center gap-2.5">
-                <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700" />
+                <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700" aria-hidden="true" />
                 <span className="font-medium">{savedNotice}</span>
               </div>
               <button
                 type="button"
                 onClick={() => setSavedNotice(null)}
-                className="p-1 text-emerald-700 hover:text-emerald-900 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-800"
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-emerald-700 hover:text-emerald-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-800"
                 aria-label="Tutup notifikasi"
               >
-                <X className="h-4 w-4" />
+                <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
           )}
@@ -580,12 +802,14 @@ export default function MemberProfileClient({
                         <h2 id="summary-title" className="text-xl sm:text-2xl font-bold tracking-tight text-[#0C2340]">
                           {displayName}
                         </h2>
-                        <span
-                          className="inline-flex items-center text-emerald-600"
-                          title="Anggota Terverifikasi"
-                        >
-                          <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
-                        </span>
+                        {profileReady && (
+                          <span
+                            className="inline-flex items-center text-emerald-600"
+                            title="Anggota Terverifikasi"
+                          >
+                            <CheckCircle2 className="h-5 w-5" aria-label="Anggota Terverifikasi" role="img" />
+                          </span>
+                        )}
                       </div>
                       <p className="mt-0.5 text-xs sm:text-sm font-semibold text-[#92400E]">
                         Alumni Universitas Muhammadiyah Surakarta
@@ -601,15 +825,18 @@ export default function MemberProfileClient({
                     <button
                       type="button"
                       onClick={handleCopyMemberId}
-                      className="inline-flex items-center gap-1.5 font-mono text-xs sm:text-sm font-bold text-[#0C2340] bg-white sm:bg-slate-100 border border-slate-200 hover:border-slate-300 px-2.5 py-1 rounded-lg transition-colors cursor-pointer"
-                      title="Klik untuk menyalin ID Anggota"
+                      disabled={!memberId}
+                      className="inline-flex min-h-[44px] items-center gap-1.5 font-mono text-xs sm:text-sm font-bold text-[#0C2340] bg-white sm:bg-slate-100 border border-slate-200 hover:border-slate-300 px-2.5 py-1 rounded-lg transition-colors cursor-pointer disabled:cursor-default disabled:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C2340]"
+                      title={memberId ? 'Klik untuk menyalin ID Anggota' : 'ID Anggota belum tersedia'}
+                      aria-label={memberId ? `Salin ID Anggota ${memberId}` : 'ID Anggota belum tersedia'}
                     >
-                      <span>{memberId}</span>
-                      {copiedId ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-600" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5 text-slate-400" />
-                      )}
+                      <span>{memberId ?? (isLoadingProfile ? 'Memuat…' : '—')}</span>
+                      {memberId &&
+                        (copiedId ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                        ))}
                     </button>
                   </div>
                 </div>
@@ -652,7 +879,9 @@ export default function MemberProfileClient({
                     </div>
                     <div className="min-w-0">
                       <span className="block text-[10px] sm:text-[11px] text-slate-500 font-medium truncate">Status Keanggotaan</span>
-                      <span className="block font-bold text-xs sm:text-sm text-emerald-700 truncate">Aktif Terdaftar</span>
+                      <span className={`block font-bold text-xs sm:text-sm truncate ${profileReady ? 'text-emerald-700' : 'text-slate-500'}`}>
+                        {profileReady ? 'Aktif Terdaftar' : isLoadingProfile ? 'Memuat…' : 'Belum tersedia'}
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -663,9 +892,10 @@ export default function MemberProfileClient({
                 <button
                   type="button"
                   onClick={handleOpenEditModal}
-                  className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-[#0C2340] hover:text-[#92400E] transition-colors cursor-pointer"
+                  disabled={!profileReady}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 text-xs sm:text-sm font-bold text-[#0C2340] hover:text-[#92400E] transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C2340]"
                 >
-                  <Pencil className="h-3.5 w-3.5 text-[#F59E0B]" />
+                  <Pencil className="h-3.5 w-3.5 text-[#F59E0B]" aria-hidden="true" />
                   <span>Ubah Data Profil</span>
                 </button>
 
@@ -806,89 +1036,48 @@ export default function MemberProfileClient({
               </p>
 
               <div className="mt-6 space-y-4">
-                {/* Switch 1: Tampilkan di Daftar Anggota */}
-                <div className="flex items-start justify-between gap-4 rounded-xl border border-slate-200 p-4 transition-colors hover:border-slate-300">
-                  <div className="min-w-0 pr-2">
-                    <div className="flex items-center gap-2">
-                      <span className="block text-sm font-bold text-[#0C2340]">
-                        Tampilkan di Daftar Anggota
-                      </span>
-                      <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                          tampilDiDirektori
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-slate-200 text-slate-700'
-                        }`}
-                      >
-                        {tampilDiDirektori ? 'Publik' : 'Disembunyikan'}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-xs text-[#475569] leading-relaxed">
-                      Hanya anggota yang masuk dapat melihat profilmu. Kontak pribadi (WhatsApp/Email) tetap aman terlindungi.
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={tampilDiDirektori}
-                    onClick={handleToggleDirektori}
-                    id="pref-direktori"
-                    className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C2340] ${
-                      tampilDiDirektori ? 'bg-[#0C2340]' : 'bg-slate-300'
-                    }`}
+                {prefError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800"
                   >
-                    <span className="sr-only">Toggle Tampilkan di Daftar Anggota</span>
-                    <span
-                      aria-hidden="true"
-                      className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                        tampilDiDirektori ? 'translate-x-5' : 'translate-x-0'
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                {/* Switch 2: Bersedia Jadi Mentor Alumni */}
-                <div className="flex items-start justify-between gap-4 rounded-xl border border-slate-200 p-4 transition-colors hover:border-slate-300">
-                  <div className="min-w-0 pr-2">
-                    <div className="flex items-center gap-2">
-                      <span className="block text-sm font-bold text-[#0C2340]">
-                        Bersedia Jadi Mentor Alumni
-                      </span>
-                      <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                          terbukaMentoring
-                            ? 'bg-amber-100 text-amber-800'
-                            : 'bg-slate-200 text-slate-700'
-                        }`}
-                      >
-                        {terbukaMentoring ? 'Siap Berbagi' : 'Belum Aktif'}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-xs text-[#475569] leading-relaxed">
-                      Tandai kesiapanmu berbagi pengalaman karier, konsultasi kerja, atau bimbingan alumni muda UMS di Jabodetabek.
-                    </p>
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>
+                      {prefError} Pengaturan belum berubah; tekan sakelar untuk mencoba lagi.
+                    </span>
                   </div>
-
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={terbukaMentoring}
-                    onClick={handleToggleMentoring}
-                    id="pref-mentoring"
-                    className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C2340] ${
-                      terbukaMentoring ? 'bg-[#F59E0B]' : 'bg-slate-300'
-                    }`}
-                  >
-                    <span className="sr-only">Toggle Bersedia Jadi Mentor Alumni</span>
-                    <span
-                      aria-hidden="true"
-                      className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                        terbukaMentoring ? 'translate-x-5' : 'translate-x-0'
-                      }`}
-                    />
-                  </button>
-                </div>
+                )}
+                {!profileReady && (
+                  <p className="text-xs text-slate-600">
+                    {isLoadingProfile
+                      ? 'Pengaturan privasi tersedia setelah profil dimuat.'
+                      : 'Pengaturan privasi belum dapat diubah karena profil belum dimuat.'}
+                  </p>
+                )}
+                <PrivacySwitch
+                  id="pref-direktori"
+                  label="Tampilkan di Daftar Anggota"
+                  description="Hanya anggota yang masuk dapat melihat profilmu. Kontak pribadi (WhatsApp/Email) tetap aman terlindungi."
+                  checked={tampilDiDirektori}
+                  statusText={tampilDiDirektori ? 'Publik' : 'Disembunyikan'}
+                  statusTone={tampilDiDirektori ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'}
+                  trackOn="bg-[#0C2340]"
+                  pending={savingPref === 'tampilDiDirektori'}
+                  blocked={!profileReady || formBusy}
+                  onToggle={() => void handleTogglePref('tampilDiDirektori')}
+                />
+                <PrivacySwitch
+                  id="pref-mentoring"
+                  label="Bersedia Jadi Mentor Alumni"
+                  description="Tandai kesiapanmu berbagi pengalaman karier, konsultasi kerja, atau bimbingan alumni muda UMS di Jabodetabek."
+                  checked={terbukaMentoring}
+                  statusText={terbukaMentoring ? 'Siap Berbagi' : 'Belum Aktif'}
+                  statusTone={terbukaMentoring ? 'bg-amber-100 text-amber-800' : 'bg-slate-200 text-slate-700'}
+                  trackOn="bg-[#F59E0B]"
+                  pending={savingPref === 'siapMentoring'}
+                  blocked={!profileReady || formBusy}
+                  onToggle={() => void handleTogglePref('siapMentoring')}
+                />
               </div>
             </section>
 
@@ -972,12 +1161,6 @@ export default function MemberProfileClient({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-semibold text-slate-500">Kesiapan Akun:</span>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
-                    <Check className="h-3 w-3" /> 100% Siap
-                  </span>
-                </div>
               </div>
 
               <div className="mt-5 grid grid-cols-1 md:grid-cols-3 gap-3.5">
@@ -1010,11 +1193,17 @@ export default function MemberProfileClient({
       </main>
 
       {/* Modal Dialog: Edit Profil Anggota */}
-      <Dialog open={isEditModalOpen} onOpenChange={setIsEditModalOpen}>
-        <DialogContent className="max-w-xl">
+      <Dialog
+        open={isEditModalOpen}
+        onOpenChange={(open) => {
+          if (!open && isSavingProfile) return;
+          setIsEditModalOpen(open);
+        }}
+      >
+        <DialogContent className="max-w-xl max-h-[92dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="text-xl font-bold text-[#0C2340] flex items-center gap-2">
-              <Pencil className="h-5 w-5 text-[#F59E0B]" />
+              <Pencil className="h-5 w-5 text-[#F59E0B]" aria-hidden="true" />
               <span>Edit Profil Anggota</span>
             </DialogTitle>
             <DialogDescription className="text-xs sm:text-sm text-[#475569]">
@@ -1022,29 +1211,41 @@ export default function MemberProfileClient({
             </DialogDescription>
           </DialogHeader>
 
-          <form onSubmit={handleSaveProfile} className="space-y-4 pt-2">
+          <form onSubmit={handleSaveProfile} className="space-y-4 pt-2" aria-busy={isSavingProfile} noValidate>
             {formErrors.general && (
-              <div className="rounded-lg bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800">
-                {formErrors.general}
+              <div
+                ref={generalErrorRef}
+                tabIndex={-1}
+                role="alert"
+                className="rounded-lg bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800 focus:outline-2 focus:outline-rose-700"
+              >
+                {formErrors.general} Perubahan belum tersimpan.
               </div>
             )}
 
             {/* Nama Lengkap */}
             <div>
               <label htmlFor="edit-nama" className="block text-xs font-bold text-[#0C2340] uppercase mb-1">
-                Nama Lengkap *
+                Nama Lengkap <span aria-hidden="true">*</span>
+                <span className="sr-only"> (wajib)</span>
               </label>
               <input
                 id="edit-nama"
                 type="text"
+                autoComplete="name"
                 value={editForm.nama}
                 onChange={(e) => setEditForm({ ...editForm, nama: e.target.value })}
-                className="w-full min-h-[42px] px-3.5 py-2 text-sm rounded-lg bg-white border border-slate-300 text-slate-900 focus:border-[#0C2340] focus:ring-2 focus:ring-[#0C2340]/10 focus:outline-hidden"
-                placeholder="Nama lengkap &amp; gelar (jika ada)"
+                className={fieldClass(Boolean(formErrors.nama))}
+                placeholder="Nama lengkap & gelar (jika ada)"
                 required
+                aria-required="true"
+                aria-invalid={Boolean(formErrors.nama)}
+                aria-describedby={formErrors.nama ? 'edit-nama-error' : undefined}
               />
               {formErrors.nama && (
-                <p className="mt-1 text-xs text-rose-600">{formErrors.nama}</p>
+                <p id="edit-nama-error" className="mt-1 text-xs font-medium text-rose-700">
+                  {formErrors.nama}
+                </p>
               )}
             </div>
 
@@ -1058,8 +1259,11 @@ export default function MemberProfileClient({
                   id="edit-prodi"
                   value={editForm.prodi}
                   onChange={(e) => setEditForm({ ...editForm, prodi: e.target.value })}
-                  className="w-full min-h-[42px] px-3.5 py-2 text-sm rounded-lg bg-white border border-slate-300 text-slate-900 focus:border-[#0C2340] focus:ring-2 focus:ring-[#0C2340]/10 focus:outline-hidden"
+                  className={fieldClass(false)}
                 >
+                  {editForm.prodi && !FAKULTAS_PRODI_UMS.some((f) => f.prodi.includes(editForm.prodi)) && (
+                    <option value={editForm.prodi}>{editForm.prodi}</option>
+                  )}
                   {FAKULTAS_PRODI_UMS.flatMap((f) => f.prodi).map((p) => (
                     <option key={p} value={p}>
                       {p}
@@ -1076,8 +1280,11 @@ export default function MemberProfileClient({
                   id="edit-angkatan"
                   value={editForm.angkatan}
                   onChange={(e) => setEditForm({ ...editForm, angkatan: e.target.value })}
-                  className="w-full min-h-[42px] px-3.5 py-2 text-sm rounded-lg bg-white border border-slate-300 text-slate-900 focus:border-[#0C2340] focus:ring-2 focus:ring-[#0C2340]/10 focus:outline-hidden"
+                  className={fieldClass(false)}
                 >
+                  {editForm.angkatan && !ANGKATAN_OPTIONS.includes(editForm.angkatan) && (
+                    <option value={editForm.angkatan}>{editForm.angkatan}</option>
+                  )}
                   {ANGKATAN_OPTIONS.map((a) => (
                     <option key={a} value={a}>
                       {a}
@@ -1096,8 +1303,11 @@ export default function MemberProfileClient({
                 id="edit-wilayah"
                 value={editForm.wilayah}
                 onChange={(e) => setEditForm({ ...editForm, wilayah: e.target.value })}
-                className="w-full min-h-[42px] px-3.5 py-2 text-sm rounded-lg bg-white border border-slate-300 text-slate-900 focus:border-[#0C2340] focus:ring-2 focus:ring-[#0C2340]/10 focus:outline-hidden"
+                className={fieldClass(false)}
               >
+                {editForm.wilayah && !WILAYAH_JABODETABEK.some((w) => w.nama === editForm.wilayah) && (
+                  <option value={editForm.wilayah}>{editForm.wilayah}</option>
+                )}
                 {WILAYAH_JABODETABEK.map((w) => (
                   <option key={w.id} value={w.nama}>
                     {w.nama} ({w.provinsi})
@@ -1115,9 +1325,11 @@ export default function MemberProfileClient({
                 <input
                   id="edit-pekerjaan"
                   type="text"
+                  autoComplete="organization-title"
+                  maxLength={120}
                   value={editForm.pekerjaan}
                   onChange={(e) => setEditForm({ ...editForm, pekerjaan: e.target.value })}
-                  className="w-full min-h-[42px] px-3.5 py-2 text-sm rounded-lg bg-white border border-slate-300 text-slate-900 focus:border-[#0C2340] focus:ring-2 focus:ring-[#0C2340]/10 focus:outline-hidden"
+                  className={fieldClass(false)}
                   placeholder="Jabatan atau profesi aktif saat ini"
                 />
               </div>
@@ -1129,15 +1341,17 @@ export default function MemberProfileClient({
                 <input
                   id="edit-perusahaan"
                   type="text"
+                  autoComplete="organization"
+                  maxLength={120}
                   value={editForm.perusahaan}
                   onChange={(e) => setEditForm({ ...editForm, perusahaan: e.target.value })}
-                  className="w-full min-h-[42px] px-3.5 py-2 text-sm rounded-lg bg-white border border-slate-300 text-slate-900 focus:border-[#0C2340] focus:ring-2 focus:ring-[#0C2340]/10 focus:outline-hidden"
+                  className={fieldClass(false)}
                   placeholder="Nama instansi, institusi, atau bidang usaha"
                 />
               </div>
             </div>
 
-            {/* WhatsApp & Email */}
+            {/* WhatsApp & Email (baca saja) */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label htmlFor="edit-wa" className="block text-xs font-bold text-[#0C2340] uppercase mb-1">
@@ -1146,49 +1360,72 @@ export default function MemberProfileClient({
                 <input
                   id="edit-wa"
                   type="tel"
+                  inputMode="tel"
+                  autoComplete="tel"
                   value={editForm.whatsapp}
+                  readOnly={MANUAL_WHATSAPP_AUTH}
                   onChange={(e) => setEditForm({ ...editForm, whatsapp: e.target.value })}
-                  className="w-full min-h-[42px] px-3.5 py-2 text-sm rounded-lg bg-white border border-slate-300 text-slate-900 focus:border-[#0C2340] focus:ring-2 focus:ring-[#0C2340]/10 focus:outline-hidden"
+                  className={fieldClass(Boolean(formErrors.whatsapp))}
                   placeholder="081234567890"
+                  aria-invalid={Boolean(formErrors.whatsapp)}
+                  aria-describedby={MANUAL_WHATSAPP_AUTH ? 'edit-wa-help' : formErrors.whatsapp ? 'edit-wa-error' : undefined}
                 />
+                {MANUAL_WHATSAPP_AUTH && (
+                  <p id="edit-wa-help" className="mt-1 text-xs text-slate-600">Hubungi pengurus untuk mengubah nomor yang dipakai masuk.</p>
+                )}
                 {formErrors.whatsapp && (
-                  <p className="mt-1 text-xs text-rose-600">{formErrors.whatsapp}</p>
+                  <p id="edit-wa-error" className="mt-1 text-xs font-medium text-rose-700">
+                    {formErrors.whatsapp}
+                  </p>
                 )}
               </div>
 
               <div>
                 <label htmlFor="edit-email" className="block text-xs font-bold text-[#0C2340] uppercase mb-1">
-                  Alamat Email
+                  Alamat Email (hanya baca)
                 </label>
                 <input
                   id="edit-email"
                   type="email"
-                  value={editForm.email}
-                  onChange={(e) => setEditForm({ ...editForm, email: e.target.value })}
-                  className="w-full min-h-[42px] px-3.5 py-2 text-sm rounded-lg bg-white border border-slate-300 text-slate-900 focus:border-[#0C2340] focus:ring-2 focus:ring-[#0C2340]/10 focus:outline-hidden"
-                  placeholder="nama@email.com"
+                  readOnly
+                  aria-readonly="true"
+                  autoComplete="email"
+                  value={userProfile?.email ?? ''}
+                  className={fieldClass(false, true)}
+                  aria-describedby="edit-email-help"
                 />
-                {formErrors.email && (
-                  <p className="mt-1 text-xs text-rose-600">{formErrors.email}</p>
-                )}
               </div>
             </div>
+            <p id="edit-email-help" className="text-xs leading-relaxed text-[#475569]">
+              Email adalah identitas masuk yang sudah terverifikasi dan tidak dapat diubah dari formulir ini. Untuk
+              menggantinya, hubungi pengurus melalui{' '}
+              <Link href="/kepengurusan" className="font-semibold text-[#0C2340] underline underline-offset-2">
+                halaman kepengurusan
+              </Link>{' '}
+              agar identitasmu diverifikasi terlebih dahulu.
+            </p>
 
             {/* Modal Actions */}
-            <div className="mt-6 pt-4 border-t border-slate-200 flex items-center justify-end gap-3">
+            <div className="mt-6 pt-4 border-t border-slate-200 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-3">
               <button
                 type="button"
                 onClick={() => setIsEditModalOpen(false)}
-                className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+                disabled={isSavingProfile}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#0C2340] hover:bg-[#16325C] px-5 py-2 text-sm font-bold text-white shadow-sm transition-colors cursor-pointer"
+                aria-disabled={isSavingProfile || savingPref !== null}
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#0C2340] hover:bg-[#16325C] px-5 py-2 text-sm font-bold text-white shadow-sm transition-colors cursor-pointer aria-disabled:cursor-wait aria-disabled:opacity-70"
               >
-                <Check className="h-4 w-4 text-[#F59E0B]" />
-                <span>Simpan Perubahan</span>
+                {isSavingProfile ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Check className="h-4 w-4 text-[#F59E0B]" aria-hidden="true" />
+                )}
+                <span>{isSavingProfile ? 'Menyimpan…' : 'Simpan Perubahan'}</span>
               </button>
             </div>
           </form>

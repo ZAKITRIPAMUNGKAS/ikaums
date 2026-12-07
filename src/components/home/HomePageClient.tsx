@@ -6,6 +6,7 @@ import Image from 'next/image';
 import dynamic from 'next/dynamic';
 import { motion, useReducedMotion } from 'motion/react';
 import { Navbar, Footer } from '@/components/Navigation';
+import { RegistrationButton, RegistrationLink } from '@/components/MembershipAction';
 import { MobileKopdarCta } from '@/components/home/MobileKopdarCta';
 import { RegisterModal } from '@/components/home/RegisterModal';
 import MapLoadingSkeleton from '@/components/peta/MapLoadingSkeleton';
@@ -67,12 +68,6 @@ const KAWASAN_LIST = [
     slug: 'Karawang',
   },
 ];
-
-function getInitials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-  return (parts[0]?.slice(0, 2) || 'AL').toUpperCase();
-}
 
 const PROGRAM_ICONS = [Calendar, Briefcase, Rocket, Users];
 
@@ -199,14 +194,13 @@ export function HomePageClient({ landing, cerita, stats }: HomePageClientProps) 
                   transition={{ duration: 0.6, delay: 0.35, ease: easeOutCustom }}
                   className="grid grid-cols-2 gap-2.5 sm:flex sm:flex-wrap sm:items-center sm:gap-3 pt-1 sm:pt-2"
                 >
-                  <button
-                    type="button"
+                  <RegistrationButton
+                    label="Daftar Jadi Anggota"
                     onClick={() => handleOpenRegister()}
                     className="inline-flex min-h-[44px] sm:min-h-[48px] items-center justify-center gap-1.5 sm:gap-2 rounded-xl bg-[#0C2340] px-4 sm:px-6 py-2.5 sm:py-3 text-xs sm:text-base font-semibold text-white transition-all hover:bg-[#08182E] shadow-sm active:scale-[0.99] cursor-pointer"
                   >
-                    <span>Daftar Jadi Anggota</span>
                     <ArrowRight className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-[#F59E0B]" aria-hidden="true" />
-                  </button>
+                  </RegistrationButton>
                   <Link
                     href="/direktori"
                     className="inline-flex min-h-[44px] sm:min-h-[48px] items-center justify-center gap-1.5 sm:gap-2 rounded-xl border border-slate-300 bg-white px-3.5 sm:px-5 py-2.5 sm:py-3 text-xs sm:text-base font-semibold text-slate-800 transition-colors hover:border-slate-400 hover:bg-slate-50 shadow-2xs"
@@ -216,63 +210,29 @@ export function HomePageClient({ landing, cerita, stats }: HomePageClientProps) 
                   </Link>
                 </motion.div>
 
-                {/* Social Proof: Lingkaran Profil Alumni Asli + Counter */}
+                {/* Hanya jumlah agregat; profil anggota tidak dikirim ke beranda publik. */}
                 <motion.div
                   initial={{ opacity: 0, y: shouldReduceMotion ? 0 : 14 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.6, delay: 0.45, ease: easeOutCustom }}
                   className="flex items-center gap-3 pt-1"
                 >
-                  <div className="flex items-center -space-x-2 overflow-hidden shrink-0">
-                    {stats?.recentAlumni && stats.recentAlumni.length > 0 ? (
-                      stats.recentAlumni.map((alumni, idx) => (
-                        <div
-                          key={alumni.id || idx}
-                          title={alumni.nama}
-                          className="relative inline-block h-7 w-7 sm:h-8 sm:w-8 rounded-full ring-2 ring-white overflow-hidden shadow-2xs shrink-0 bg-slate-200"
-                        >
-                          {alumni.fotoUrl ? (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img
-                              src={alumni.fotoUrl}
-                              alt={alumni.nama}
-                              className="h-full w-full object-cover"
-                            />
-                          ) : (
-                            <div className="flex h-full w-full items-center justify-center bg-[#0C2340] text-white text-[10px] sm:text-[11px] font-bold">
-                              {getInitials(alumni.nama)}
-                            </div>
-                          )}
-                        </div>
-                      ))
-                    ) : totalAlumni > 0 ? (
-                      <div className="flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-full bg-[#0C2340] text-white text-[10px] sm:text-[11px] font-bold ring-2 ring-white shadow-2xs shrink-0">
-                        {totalAlumni}
-                      </div>
-                    ) : (
-                      <div className="flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-full bg-blue-50 text-[#0C2340] ring-2 ring-white shadow-2xs shrink-0 border border-blue-200/60">
-                        <Users className="h-3.5 w-3.5 text-[#0C2340]" aria-hidden="true" />
-                      </div>
-                    )}
-
-                    {/* Sisa alumni (overflow) hanya ditampilkan jika totalAlumni melebihi avatar yang dirender */}
-                    {totalAlumni > (stats?.recentAlumni?.length || 0) ? (
-                      <div className="flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-full bg-[#0C2340] text-white text-[10px] sm:text-[11px] font-bold ring-2 ring-white shadow-2xs shrink-0">
-                        +{totalAlumni - (stats?.recentAlumni?.length || 0)}
-                      </div>
-                    ) : null}
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-blue-200/60 bg-blue-50 text-[#0C2340]">
+                    <Users className="h-4 w-4" aria-hidden="true" />
                   </div>
 
                   <div className="text-xs leading-tight">
                     <p className="font-bold text-[#0C2340]">
-                      {totalAlumni > 0
-                        ? `${totalAlumni.toLocaleString('id-ID')} alumni terhubung`
-                        : '0 alumni terhubung'}
+                      {stats?.unavailable
+                        ? 'Jumlah anggota sedang diperbarui'
+                        : `${totalAlumni.toLocaleString('id-ID')} alumni terhubung`}
                     </p>
                     <p className="text-[10px] sm:text-[11px] text-slate-500 mt-0.5">
-                      {totalAlumni > 0
-                        ? 'di Jakarta, Bogor, Depok, Tangerang & Bekasi'
-                        : 'Pendaftaran perdana wilayah Jabodetabek baru dibuka'}
+                      {stats?.unavailable
+                        ? 'Data terbaru akan tampil setelah sistem tersedia'
+                        : totalAlumni > 0
+                          ? 'di Jakarta, Bogor, Depok, Tangerang & Bekasi'
+                          : 'Pendaftaran perdana wilayah Jabodetabek baru dibuka'}
                     </p>
                   </div>
                 </motion.div>
@@ -408,13 +368,12 @@ export function HomePageClient({ landing, cerita, stats }: HomePageClientProps) 
                   <span>Buka Peta Lengkap</span>
                   <ArrowRight className="h-3.5 w-3.5 text-[#F59E0B]" aria-hidden="true" />
                 </Link>
-                <Link
-                  href="/gabung"
+                <RegistrationLink
+                  label="Daftar"
                   className="inline-flex min-h-[38px] sm:min-h-[42px] items-center gap-1 rounded-xl bg-white border border-slate-300 px-3 sm:px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50"
                 >
-                  <span>Daftar</span>
                   <ArrowUpRight className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                </Link>
+                </RegistrationLink>
               </div>
             </div>
 
@@ -598,7 +557,7 @@ export function HomePageClient({ landing, cerita, stats }: HomePageClientProps) 
                   Kopdar Perdana Sukses Terlaksana
                 </h2>
                 <p className="text-xs sm:text-base leading-relaxed text-slate-600">
-                  Pertemuan tatap muka perdana alumni Universitas Muhammadiyah Surakarta di Jabodetabek kini telah resmi terlaksana. Simak dokumentasi liputan keseruan acara dan daftarkan dirimu agar selalu terhubung di kotamu.
+                  Pertemuan tatap muka perdana alumni Universitas Muhammadiyah Surakarta di Jabodetabek kini telah resmi terlaksana. Simak dokumentasi acaranya.
                 </p>
                 <div className="flex flex-wrap items-center gap-3 pt-1 sm:pt-2">
                   <Link
@@ -608,13 +567,11 @@ export function HomePageClient({ landing, cerita, stats }: HomePageClientProps) 
                     <span>Lihat Dokumentasi Kegiatan</span>
                     <ArrowRight className="h-4 w-4 text-[#F59E0B]" aria-hidden="true" />
                   </Link>
-                  <button
-                    type="button"
+                  <RegistrationButton
+                    label="Daftar Jadi Anggota"
                     onClick={() => handleOpenRegister(selectedWilayah)}
                     className="inline-flex min-h-[44px] sm:min-h-[46px] items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 sm:px-5 py-2.5 text-xs sm:text-base font-semibold text-slate-800 transition-colors hover:bg-slate-50 shadow-2xs cursor-pointer active:scale-[0.99]"
-                  >
-                    <span>Daftar Jadi Anggota</span>
-                  </button>
+                  />
                 </div>
               </div>
 

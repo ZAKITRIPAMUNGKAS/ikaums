@@ -5,6 +5,9 @@ export const IS_DEMO_MODE =
   process.env.NODE_ENV !== 'production' &&
   process.env.NEXT_PUBLIC_DEMO_MODE === 'true';
 
+export const MANUAL_WHATSAPP_AUTH =
+  !IS_DEMO_MODE && process.env.NEXT_PUBLIC_AUTH_WHATSAPP_MANUAL === 'true';
+
 export const COMMUNITY_PLACEHOLDERS = {
   coordinatorCount: 'Pendataan awal wilayah sedang berlangsung',
   firstKopdarDate: 'Belum ditetapkan (menunggu usulan hari terbanyak pendaftar)',

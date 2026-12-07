@@ -1,6 +1,5 @@
 import { Suspense } from 'react';
-import { connection } from 'next/server';
-import { getCmsData } from '@/lib/cms-store';
+import { getPublicCmsData } from '@/lib/cms-store';
 import { getCommunityStats } from '@/lib/community-stats';
 import { HomePageClient, type HomeCeritaItem } from '@/components/home/HomePageClient';
 
@@ -11,9 +10,8 @@ const CERITA_IMAGES = [
 ];
 
 async function Beranda() {
-  await connection();
   const [cmsData, stats] = await Promise.all([
-    getCmsData(),
+    getPublicCmsData(),
     getCommunityStats(),
   ]);
   const { landing, agendas, beritas } = cmsData;

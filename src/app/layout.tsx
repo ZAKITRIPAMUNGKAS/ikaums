@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Plus_Jakarta_Sans } from "next/font/google";
+import { DashboardProvider } from "@/components/MembershipAction";
 import "./globals.css";
 
 const jakartaSans = Plus_Jakarta_Sans({
@@ -53,7 +54,7 @@ export default function RootLayout({
       className={`${jakartaSans.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col font-sans bg-slate-50 text-slate-900">
-        {children}
+        <DashboardProvider>{children}</DashboardProvider>
       </body>
     </html>
   );

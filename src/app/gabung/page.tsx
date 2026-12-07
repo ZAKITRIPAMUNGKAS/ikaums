@@ -11,7 +11,7 @@ import {
   normalizeIndonesianWhatsApp,
   isValidEmail,
 } from '@/data/ums-prodi';
-import { COMMUNITY_PLACEHOLDERS, IS_DEMO_MODE, DEMO_BADGE_LABEL } from '@/lib/config';
+import { COMMUNITY_PLACEHOLDERS, IS_DEMO_MODE, DEMO_BADGE_LABEL, MANUAL_WHATSAPP_AUTH } from '@/lib/config';
 import { formatIndonesianName } from '@/lib/name-format';
 import {
   Dialog,
@@ -32,7 +32,6 @@ import {
   Upload,
   X,
   Sparkles,
-  Edit3,
   Home,
   Clock,
   ShieldCheck,
@@ -58,13 +57,6 @@ interface FieldErrors {
   mentorContactConsent?: string;
   agreeConsent?: string;
   form?: string;
-}
-
-interface StoredSubmission {
-  whatsapp: string;
-  email?: string;
-  nama: string;
-  wilayah: string;
 }
 
 function cropImageToCanvas(
@@ -123,14 +115,14 @@ export default function GabungPage() {
     namaLengkap: '',
     angkatan: '',
     prodi: '',
-    wilayah: 'Jakarta Selatan',
+    wilayah: '',
     whatsapp: '',
     email: '',
     pekerjaan: '',
     perusahaan: '',
     siapMentoring: false,
     mentorContactConsent: false,
-    tampilDiDirektori: true,
+    tampilDiDirektori: false,
     agreeConsent: false,
     website: '', // honeypot anti-spam
   });
@@ -142,6 +134,8 @@ export default function GabungPage() {
   const [normalizedWa, setNormalizedWa] = useState('');
   const [nameSuggestion, setNameSuggestion] = useState<string | null>(null);
   const submittingRef = useRef(false);
+  const formErrorRef = useRef<HTMLDivElement>(null);
+  const successHeadingRef = useRef<HTMLHeadingElement>(null);
 
   // Upload foto profil akun & kontrol centering/crop
   const [fotoProfil, setFotoProfil] = useState<string | null>(null);
@@ -298,6 +292,14 @@ export default function GabungPage() {
     return () => clearTimeout(timer);
   }, []);
 
+  useEffect(() => {
+    if (fieldErrors.form) formErrorRef.current?.focus();
+  }, [fieldErrors.form]);
+
+  useEffect(() => {
+    if (submitted) successHeadingRef.current?.focus();
+  }, [submitted]);
+
   const clearError = (field: keyof FieldErrors) => {
     setFieldErrors((prev) => {
       if (!prev[field] && !prev.form) return prev;
@@ -336,7 +338,7 @@ export default function GabungPage() {
     }
 
     if (!formData.wilayah) {
-      errors.wilayah = 'Pilih wilayah domisili di Jabodetabek.';
+      errors.wilayah = 'Pilih wilayah domisili di Jabodetabek dari daftar.';
     }
 
     const cleanPekerjaan = formData.pekerjaan.trim();
@@ -351,7 +353,11 @@ export default function GabungPage() {
     }
 
     const cleanEmail = formData.email.trim().toLowerCase();
-    if (cleanEmail && !isValidEmail(cleanEmail)) {
+    if (!cleanEmail) {
+      if (!MANUAL_WHATSAPP_AUTH) {
+        errors.email = 'Alamat email wajib diisi untuk mengaktifkan akun setelah pendaftaran disetujui.';
+      }
+    } else if (!isValidEmail(cleanEmail)) {
       errors.email = 'Format alamat email belum benar, misalnya nama@domain.com.';
     }
 
@@ -400,8 +406,8 @@ export default function GabungPage() {
           ...formData,
           namaLengkap: cleanName,
           whatsapp: validWa,
-          email: cleanEmail || undefined,
           fotoUrl: fotoProfil || undefined,
+          email: cleanEmail || undefined,
         }),
       });
 
@@ -416,41 +422,11 @@ export default function GabungPage() {
         return;
       }
 
-      // Simpan juga ke localStorage sebagai bukti/riwayat lokal di peramban
-      try {
-        const existingRaw = localStorage.getItem(SUBMISSIONS_KEY);
-        const existing: StoredSubmission[] = existingRaw ? JSON.parse(existingRaw) : [];
-        existing.push({
-          whatsapp: validWa!,
-          email: cleanEmail || undefined,
-          nama: cleanName,
-          wilayah: formData.wilayah,
-        });
-        localStorage.setItem(SUBMISSIONS_KEY, JSON.stringify(existing));
-
-        // Simpan data pendaftaran sementara lokal
-        const userProfile = {
-          nama: cleanName,
-          angkatan: formData.angkatan,
-          prodi: formData.prodi,
-          wilayah: formData.wilayah,
-          whatsapp: validWa,
-          email: cleanEmail || undefined,
-          pekerjaan: formData.pekerjaan || undefined,
-          perusahaan: formData.perusahaan || undefined,
-          fotoUrl: fotoProfil || undefined,
-          tampilDiDirektori: formData.tampilDiDirektori,
-          siapMentoring: formData.siapMentoring,
-        };
-        localStorage.setItem('ikaums_pending_registration', JSON.stringify(userProfile));
-      } catch {
-        // Abaikan error penyimpanan lokal
-      }
-
       setNormalizedWa(validWa!);
       setIsSubmitting(false);
       submittingRef.current = false;
       setSubmitted(true);
+      window.scrollTo({ top: 0 });
     } catch {
       setFieldErrors({
         form: 'Gagal terhubung ke server pendaftaran. Pastikan jaringan internet aktif lalu coba lagi.',
@@ -522,8 +498,10 @@ export default function GabungPage() {
 
               {fieldErrors.form && (
                 <div
+                  ref={formErrorRef}
+                  tabIndex={-1}
                   role="alert"
-                  className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm flex items-start gap-3"
+                  className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm flex items-start gap-3 focus:outline-hidden"
                 >
                   <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-red-600" />
                   <span>{fieldErrors.form}</span>
@@ -778,7 +756,6 @@ export default function GabungPage() {
                     )}
                   </div>
 
-                  {/* Wilayah Domisili */}
                   <div className="space-y-1.5">
                     <label htmlFor="wilayah" className="block text-sm sm:text-base font-bold text-[#0C2340]">
                       Wilayah Domisili Jabodetabek <span className="text-[#92400E]">*</span>
@@ -788,13 +765,19 @@ export default function GabungPage() {
                         id="wilayah"
                         required
                         aria-invalid={fieldErrors.wilayah ? 'true' : undefined}
+                        aria-describedby={fieldErrors.wilayah ? 'err-wilayah' : undefined}
                         value={formData.wilayah}
                         onChange={(e) => {
                           setFormData({ ...formData, wilayah: e.target.value });
                           clearError('wilayah');
                         }}
-                        className="w-full min-h-[50px] sm:min-h-[52px] appearance-none pl-4 pr-11 py-3 rounded-xl sm:rounded-2xl bg-slate-50/40 hover:bg-white text-[16px] text-[#0C2340] border border-slate-300/80 transition-all shadow-2xs focus:bg-white focus:border-[#0C2340] focus:outline-hidden focus:ring-4 focus:ring-amber-500/15"
+                        className={`w-full min-h-[50px] sm:min-h-[52px] appearance-none pl-4 pr-11 py-3 rounded-xl sm:rounded-2xl bg-slate-50/40 hover:bg-white text-[16px] text-[#0C2340] border transition-all shadow-2xs focus:bg-white focus:outline-hidden focus:ring-4 ${
+                          fieldErrors.wilayah
+                            ? 'border-red-500 focus:ring-red-200'
+                            : 'border-slate-300/80 focus:border-[#0C2340] focus:ring-amber-500/15'
+                        }`}
                       >
+                        <option value="">Pilih Wilayah Domisili</option>
                         {WILAYAH_JABODETABEK.map((reg) => (
                           <option key={reg.id} value={reg.nama}>
                             {reg.nama}
@@ -803,6 +786,11 @@ export default function GabungPage() {
                       </select>
                       <ChevronDown className="w-5 h-5 text-slate-400 absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none" />
                     </div>
+                    {fieldErrors.wilayah && (
+                      <p id="err-wilayah" className="text-xs sm:text-sm text-red-700 font-medium pt-0.5">
+                        {fieldErrors.wilayah}
+                      </p>
+                    )}
                   </div>
 
                   {/* Pekerjaan / Profesi Saat Ini (Wajib untuk Pemetaan) */}
@@ -884,16 +872,21 @@ export default function GabungPage() {
                     )}
                   </div>
 
-                  {/* Email */}
                   <div className="sm:col-span-2 space-y-1.5">
                     <label htmlFor="email" className="block text-sm sm:text-base font-bold text-[#0C2340]">
-                      Alamat Email <span className="text-sm font-normal text-[#475569]">(Opsional)</span>
+                      Alamat Email{' '}
+                      {MANUAL_WHATSAPP_AUTH ? (
+                        <span className="text-xs font-medium text-[#475569]">(opsional)</span>
+                      ) : (
+                        <span className="text-[#92400E]">*</span>
+                      )}
                     </label>
                     <input
                       id="email"
                       type="email"
                       inputMode="email"
                       autoComplete="email"
+                      required={!MANUAL_WHATSAPP_AUTH}
                       aria-invalid={fieldErrors.email ? 'true' : undefined}
                       aria-describedby={fieldErrors.email ? 'hint-email err-email' : 'hint-email'}
                       placeholder="nama@email.com"
@@ -909,7 +902,19 @@ export default function GabungPage() {
                       }`}
                     />
                     <p id="hint-email" className="text-xs text-[#475569]">
-                      Untuk opsi masuk akun tanpa kata sandi.
+                      {MANUAL_WHATSAPP_AUTH ? (
+                        <>
+                          Boleh dikosongkan. Setelah disetujui, pengurus mengirim tautan masuk ke nomor WhatsApp di atas, bukan lewat email.
+                        </>
+                      ) : (
+                        <>
+                          Dipakai untuk mengaktifkan akun: setelah disetujui pengurus, tautan masuk dikirim ke email ini. Tidak ada kata sandi. Sudah terdata sebelumnya tanpa email?{' '}
+                          <Link href="/kepengurusan#kontak" className="font-semibold text-[#0C2340] underline underline-offset-2 hover:text-[#92400E]">
+                            Hubungi pengurus
+                          </Link>{' '}
+                          untuk verifikasi identitas dan menambahkan email, jangan mendaftar ulang.
+                        </>
+                      )}
                     </p>
                     {fieldErrors.email && (
                       <p id="err-email" className="text-xs sm:text-sm text-red-700 font-medium pt-0.5">
@@ -1177,14 +1182,15 @@ export default function GabungPage() {
 
                 {/* Judul & Sambutan */}
                 <div className="space-y-2">
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200/60 text-emerald-800 text-xs font-semibold">
-                    Pendaftaran Berhasil Dicatat
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-50 border border-amber-200/60 text-[#92400E] text-xs font-semibold">
+                    <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                    Status: Menunggu Verifikasi
                   </span>
-                  <h1 className="text-xl sm:text-2xl font-bold text-[#0C2340]">
+                  <h1 ref={successHeadingRef} tabIndex={-1} className="text-xl sm:text-2xl font-bold text-[#0C2340] focus:outline-hidden">
                     Terima kasih, {formData.namaLengkap}
                   </h1>
                   <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">
-                    Data alumni kamu telah kami terima dan masuk ke daftar tunggu verifikasi pengurus IKA UMS Jabodetabek.
+                    Pendaftaranmu sudah kami terima dan menunggu verifikasi pengurus IKA UMS Jabodetabek. Kamu belum bisa masuk sebelum pendaftaran disetujui.
                   </p>
                 </div>
 
@@ -1254,48 +1260,57 @@ export default function GabungPage() {
                       </div>
                     </div>
 
-                    <div className="pt-2 border-t border-slate-200/70 text-[11px] sm:text-xs text-slate-500 flex items-center justify-between">
-                      <span>Perlu ubah data atau bantuan?</span>
-                      <span className="font-medium text-[#0C2340]">Dikonfirmasi saat verifikasi WA</span>
+                    <div className="pt-2 border-t border-slate-200/70 text-[11px] sm:text-xs text-slate-500 space-y-1">
+                      <p>
+                        {MANUAL_WHATSAPP_AUTH ? (
+                          <>
+                            Setelah disetujui, pengurus akan mengirim tautan masuk sekali pakai secara manual ke WhatsApp <strong className="text-[#0C2340]">{formData.whatsapp.trim()}</strong>. Tautan baru dikirim setelah pengurus memverifikasi nomormu.
+                          </>
+                        ) : (
+                          <>
+                            Setelah disetujui, tautan masuk dikirim ke <strong className="text-[#0C2340]">{formData.email.trim().toLowerCase()}</strong>. Cek juga folder spam.
+                          </>
+                        )}
+                      </p>
+                      <p>
+                        Salah ketik email atau data perlu diperbaiki? Hubungi pengurus lewat halaman kontak dengan menyebut nama dan nomor WhatsApp yang kamu daftarkan; data tidak dapat diubah dari formulir ini.
+                      </p>
                     </div>
                   </div>
                 </div>
 
-                {/* Tombol Aksi - RAPI, BERSIH & TIDAK MENUMPUK */}
+                {/* Tautan bantuan konkret; pendaftaran tidak dapat diedit ulang dari halaman ini */}
                 <div className="pt-1 space-y-2.5 w-full">
-                  {/* Aksi Utama */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <Link
-                      href="/app"
-                      className="inline-flex items-center justify-center gap-2 min-h-[46px] px-5 py-2.5 rounded-xl bg-[#D97706] hover:bg-[#B45309] active:scale-[0.99] text-white text-sm font-bold transition-all shadow-2xs"
+                      href="/masuk"
+                      className="inline-flex items-center justify-center gap-2 min-h-[46px] px-5 py-2.5 rounded-xl bg-[#0C2340] hover:bg-[#16325C] active:scale-[0.99] text-white text-sm font-bold transition-all shadow-2xs"
                     >
-                      <span>Buka Ruang Anggota</span>
-                      <ArrowRight className="w-4 h-4" />
+                      <span>Halaman Masuk Anggota</span>
+                      <ArrowRight className="w-4 h-4 text-[#F59E0B]" />
                     </Link>
+                    <Link
+                      href="/kepengurusan#kontak"
+                      className="inline-flex items-center justify-center gap-2 min-h-[46px] px-5 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 active:scale-[0.99] text-[#0C2340] text-sm font-semibold transition-all shadow-2xs"
+                    >
+                      <MessageSquare className="w-4 h-4 text-[#D97706]" />
+                      <span>Hubungi Pengurus</span>
+                    </Link>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5 pt-0.5">
                     <a
                       href={whatsappShareUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center justify-center gap-2 min-h-[46px] px-5 py-2.5 rounded-xl bg-[#0C2340] hover:bg-[#16325C] active:scale-[0.99] text-white text-sm font-semibold transition-all shadow-2xs"
+                      className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 active:scale-[0.99] text-slate-700 text-xs sm:text-sm font-medium transition-colors"
                     >
-                      <Share2 className="w-4 h-4 text-[#F59E0B]" />
-                      <span>Bagikan ke Grup Alumni</span>
+                      <Share2 className="w-3.5 h-3.5 text-slate-500" />
+                      <span>Bagikan ke Grup</span>
                     </a>
-                  </div>
-
-                  {/* Aksi Navigasi Cepat (Berdampingan 50:50, Rapi di Mobile) */}
-                  <div className="grid grid-cols-2 gap-2.5 pt-0.5">
-                    <button
-                      type="button"
-                      onClick={() => setSubmitted(false)}
-                      className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 active:scale-[0.99] text-slate-700 text-xs sm:text-sm font-medium transition-colors cursor-pointer"
-                    >
-                      <Edit3 className="w-3.5 h-3.5 text-slate-500" />
-                      <span>Ubah Formulir</span>
-                    </button>
                     <Link
                       href="/"
-                      className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 active:scale-[0.99] text-slate-700 text-xs sm:text-sm font-medium transition-colors"
+                      className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 active:scale-[0.99] text-slate-700 text-xs sm:text-sm font-medium transition-colors"
                     >
                       <Home className="w-3.5 h-3.5 text-slate-500" />
                       <span>Ke Beranda</span>

@@ -1,5 +1,5 @@
 import { ServerProtectedRoute } from '@/components/ProtectedRouteGate';
-import { getCmsData } from '@/lib/cms-store';
+import { getPublicCmsData } from '@/lib/cms-store';
 
 export default function MemberAppPage() {
   return (
@@ -8,7 +8,7 @@ export default function MemberAppPage() {
       requiredRole="member"
       renderAuthorized={async () => {
         const [cmsData, { default: MemberProfileClient }] = await Promise.all([
-          getCmsData(),
+          getPublicCmsData(),
           import('./MemberProfileClient'),
         ]);
         return <MemberProfileClient initialAgendas={cmsData.agendas || []} />;

@@ -22,7 +22,6 @@ import {
   Search,
   MapPin,
   CheckCircle2,
-  MessageSquare,
   ArrowRight,
   Briefcase,
   Sparkles,
@@ -31,47 +30,49 @@ import {
   RotateCcw,
 } from 'lucide-react';
 
-const STORAGE_KEY_CONNECTIONS = 'ikaums_persisted_connections';
-const STORAGE_KEY_MESSAGES = 'ikaums_persisted_messages';
+// Kunci lama dari simulasi "permintaan/sapaan terkirim"; hanya dibersihkan, tidak lagi dipakai.
+const LEGACY_STORAGE_KEYS = ['ikaums_persisted_connections', 'ikaums_persisted_messages'];
 
 export default function DirektoriPage() {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedRegion, setSelectedRegion] = useState('Semua Wilayah');
   const [mentorOnly, setMentorOnly] = useState(false);
   const [selectedAlumni, setSelectedAlumni] = useState<AlumniProfile | null>(null);
-  const [connectionRequested, setConnectionRequested] = useState<Record<string, boolean>>({});
-  const [messagesSent, setMessagesSent] = useState<Record<string, boolean>>({});
   const [activeProfileTab, setActiveProfileTab] = useState('tentang');
   const [visibleCount, setVisibleCount] = useState(6);
   const shouldReduceMotion = useReducedMotion();
 
   const [alumniList, setAlumniList] = useState<AlumniProfile[]>(() => getAlumniList());
-  const [isLoading, setIsLoading] = useState(true);
+  const [loadState, setLoadState] = useState<'loading' | 'ok' | 'unauthenticated' | 'error'>('loading');
+  const [reloadKey, setReloadKey] = useState(0);
+  const isLoading = loadState === 'loading';
 
   useEffect(() => {
-    let isMounted = true;
-    fetch('/api/alumni')
-      .then((res) => (res.ok ? res.json() : []))
-      .then((realData: AlumniProfile[]) => {
-        if (!isMounted) return;
-        if (Array.isArray(realData)) {
-          if (IS_DEMO_MODE) {
-            setAlumniList([...realData, ...getAlumniList()]);
-          } else {
-            setAlumniList(realData);
-          }
+    const controller = new AbortController();
+    fetch('/api/alumni', { cache: 'no-store', credentials: 'same-origin', signal: controller.signal })
+      .then(async (res) => {
+        if (res.status === 401) {
+          setLoadState('unauthenticated');
+          return;
         }
+        if (!res.ok) throw new Error('alumni-load-failed');
+        const realData: unknown = await res.json();
+        if (!Array.isArray(realData)) throw new Error('alumni-bad-shape');
+        setAlumniList(
+          IS_DEMO_MODE ? [...(realData as AlumniProfile[]), ...getAlumniList()] : (realData as AlumniProfile[])
+        );
+        setLoadState('ok');
       })
-      .catch(() => {})
-      .finally(() => {
-        if (isMounted) {
-          setIsLoading(false);
-        }
+      .catch(() => {
+        if (!controller.signal.aborted) setLoadState('error');
       });
-    return () => {
-      isMounted = false;
-    };
-  }, []);
+    return () => controller.abort();
+  }, [reloadKey]);
+
+  const retryLoad = () => {
+    setLoadState('loading');
+    setReloadKey((k) => k + 1);
+  };
 
   const regions = useMemo(
     () => ['Semua Wilayah', ...WILAYAH_JABODETABEK.map((w) => w.nama)],
@@ -88,10 +89,7 @@ export default function DirektoriPage() {
   useEffect(() => {
     const timer = setTimeout(() => {
       try {
-        const savedConn = localStorage.getItem(STORAGE_KEY_CONNECTIONS);
-        if (savedConn) setConnectionRequested(JSON.parse(savedConn));
-        const savedMsg = localStorage.getItem(STORAGE_KEY_MESSAGES);
-        if (savedMsg) setMessagesSent(JSON.parse(savedMsg));
+        for (const key of LEGACY_STORAGE_KEYS) localStorage.removeItem(key);
       } catch {
         // abaikan error penyimpanan lokal
       }
@@ -116,31 +114,6 @@ export default function DirektoriPage() {
 
     return () => clearTimeout(timer);
   }, [regions]);
-
-  const toggleConnection = (id: string, e?: React.MouseEvent) => {
-    if (e) e.stopPropagation();
-    setConnectionRequested((prev) => {
-      const updated = { ...prev, [id]: !prev[id] };
-      try {
-        localStorage.setItem(STORAGE_KEY_CONNECTIONS, JSON.stringify(updated));
-      } catch {
-        // abaikan error
-      }
-      return updated;
-    });
-  };
-
-  const handleSendMessage = (id: string) => {
-    setMessagesSent((prev) => {
-      const updated = { ...prev, [id]: true };
-      try {
-        localStorage.setItem(STORAGE_KEY_MESSAGES, JSON.stringify(updated));
-      } catch {
-        // abaikan error
-      }
-      return updated;
-    });
-  };
 
   const filteredAlumni = useMemo(() => {
     return alumniList.filter((alumni) => {
@@ -345,6 +318,38 @@ export default function DirektoriPage() {
                 </div>
               ))}
             </div>
+          ) : alumniList.length === 0 && (loadState === 'error' || loadState === 'unauthenticated') ? (
+            <div
+              role={loadState === 'error' ? 'alert' : 'status'}
+              className="bg-white border border-dashed border-slate-300 rounded-2xl p-10 sm:p-14 text-center space-y-3.5 max-w-xl mx-auto shadow-2xs"
+            >
+              <h3 className="text-base sm:text-lg font-bold text-[#0C2340]">
+                {loadState === 'unauthenticated'
+                  ? 'Masuk untuk melihat direktori anggota.'
+                  : 'Direktori belum dapat dimuat.'}
+              </h3>
+              <p className="text-xs sm:text-sm text-[#475569] max-w-md mx-auto leading-relaxed">
+                {loadState === 'unauthenticated'
+                  ? 'Direktori hanya dapat dilihat oleh anggota yang sudah masuk.'
+                  : 'Terjadi kendala saat mengambil data dari server. Ini bukan berarti direktori kosong. Coba lagi sebentar lagi.'}
+              </p>
+              {loadState === 'unauthenticated' ? (
+                <Link
+                  href="/masuk"
+                  className="mt-3 inline-flex items-center min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0C2340] hover:bg-[#08182E] text-white text-xs sm:text-sm font-semibold"
+                >
+                  Masuk
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  onClick={retryLoad}
+                  className="mt-3 inline-flex items-center min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0C2340] hover:bg-[#08182E] text-white text-xs sm:text-sm font-semibold cursor-pointer"
+                >
+                  Coba lagi
+                </button>
+              )}
+            </div>
           ) : filteredAlumni.length === 0 ? (
             <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-10 sm:p-14 text-center space-y-3.5 max-w-xl mx-auto shadow-2xs">
               <div className="w-12 h-12 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center mx-auto text-slate-500">
@@ -509,27 +514,10 @@ export default function DirektoriPage() {
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => toggleConnection(selectedAlumni.id)}
-                      className={`min-h-[44px] px-4 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                        connectionRequested[selectedAlumni.id]
-                          ? 'bg-[#0C2340]/10 text-[#0C2340] border border-slate-300'
-                          : 'bg-[#0C2340] hover:bg-[#16325C] text-white shadow-xs'
-                      }`}
-                    >
-                      {connectionRequested[selectedAlumni.id] ? 'Permintaan Terkirim' : 'Ajak Berkenalan'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSendMessage(selectedAlumni.id)}
-                      className="min-h-[44px] text-xs font-semibold text-[#0C2340] border border-slate-300 px-3.5 py-2 rounded-lg hover:bg-white transition-colors flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <MessageSquare className="w-3.5 h-3.5" />
-                      <span>{messagesSent[selectedAlumni.id] ? 'Sapaan Terkirim' : 'Kirim Pesan'}</span>
-                    </button>
-                  </div>
+                  <p className="max-w-xs text-xs leading-relaxed text-[#475569] sm:text-right">
+                    Kontak pribadi anggota tidak dibagikan di direktori. Fitur perkenalan langsung belum tersedia;
+                    hubungi pengurus bila ingin diperkenalkan.
+                  </p>
                 </div>
 
                 <DialogHeader className="text-left space-y-1">
@@ -553,12 +541,6 @@ export default function DirektoriPage() {
                   </span>
                 </div>
 
-                {messagesSent[selectedAlumni.id] && (
-                  <div className="mt-4 bg-[#F0FDF4] border border-[#16A34A]/25 p-3 rounded-lg text-sm text-[#15803D] flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>Pesan perkenalanmu dicatat dalam mode simulasi.</span>
-                  </div>
-                )}
 
                 <div className="mt-5 mb-4">
                   <AnimatedTabs

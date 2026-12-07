@@ -1,32 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
-import {
-  getServerSession,
-  signSessionToken,
-  SESSION_COOKIE_NAME,
-  getSessionMaxAgeSeconds,
-  getSessionCookieOptions,
-  isSessionExpiringSoon,
-  type SessionRole,
-} from '@/lib/server-auth';
-import { IS_DEMO_MODE } from '@/lib/config';
-import { normalizeIndonesianWhatsApp } from '@/data/ums-prodi';
-import {
-  findApprovedPendaftarByWhatsApp,
-  findApprovedPendaftarByEmail,
-  findPendaftarById,
-  updatePendaftarProfile,
-  type PendaftarRecord,
-} from '@/lib/pendaftaran-store';
+import { revalidateTag } from 'next/cache';
+import { getServerSession, getSessionCookieOptions, revokeCurrentSession, signSessionToken } from '@/lib/server-auth';
+import { IS_DEMO_MODE, MANUAL_WHATSAPP_AUTH } from '@/lib/config';
+import { normalizeIndonesianWhatsApp, WILAYAH_JABODETABEK, FAKULTAS_PRODI_UMS } from '@/data/ums-prodi';
+import { DuplicateContactError, findPendaftarById, updatePendaftarProfile, type PendaftarRecord } from '@/lib/pendaftaran-store';
 
-const LOGIN_WINDOW_MS = 15 * 60 * 1000;
-const LOGIN_ATTEMPT_LIMIT = 5;
-const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
 
-export function pendaftarToUserProfile(pendaftar: PendaftarRecord) {
+const PRIVATE_HEADERS = { 'Cache-Control': 'private, no-store', Vary: 'Cookie' };
+
+function pendaftarToUserProfile(pendaftar: PendaftarRecord) {
   const angkatanStr = String(pendaftar.angkatan);
-  const hash = Math.abs(
-    (pendaftar.namaLengkap.length * 37 + (pendaftar.angkatan || 0) * 13) % 900 + 100
-  );
+  const hash = (pendaftar.namaLengkap.length * 37 + pendaftar.angkatan * 13) % 900 + 100;
   return {
     idAnggota: `UMS-JBD-${angkatanStr.slice(-2)}${hash}`,
     nama: pendaftar.namaLengkap,
@@ -34,324 +19,122 @@ export function pendaftarToUserProfile(pendaftar: PendaftarRecord) {
     angkatan: pendaftar.angkatan,
     wilayah: pendaftar.wilayah,
     whatsapp: pendaftar.whatsapp,
-    email: pendaftar.email || undefined,
-    pekerjaan: pendaftar.pekerjaan || undefined,
-    perusahaan: pendaftar.perusahaan || undefined,
-    fotoUrl: pendaftar.fotoUrl || undefined,
-    tampilDiDirektori: pendaftar.tampilDiDirektori ?? true,
-    siapMentoring: pendaftar.siapMentoring ?? false,
+    email: pendaftar.email,
+    pekerjaan: pendaftar.pekerjaan,
+    perusahaan: pendaftar.perusahaan,
+    fotoUrl: pendaftar.fotoUrl,
+    tampilDiDirektori: pendaftar.tampilDiDirektori === true,
+    siapMentoring: pendaftar.siapMentoring === true,
   };
 }
 
-export function getDemoMemberProfile() {
-  return {
-    idAnggota: 'UMS-JBD-11234',
-    nama: 'Zaki Maulana',
-    prodi: 'Teknik Informatika',
-    angkatan: 2011,
-    wilayah: 'Jakarta Selatan',
-    pekerjaan: 'Engineering Manager',
-    perusahaan: 'Tech Co',
-    whatsapp: '+6281234567890',
-    email: 'zaki@alumni.ums.ac.id',
-    fotoUrl: undefined as string | undefined,
-    siapMentoring: true,
-    tampilDiDirektori: true,
-  };
-}
-
-function getLoginAttemptKey(request: NextRequest): string {
-  return request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown';
-}
-
-function isLoginRateLimited(key: string): boolean {
-  const attempt = loginAttempts.get(key);
-  if (!attempt) return false;
-  if (attempt.resetAt <= Date.now()) {
-    loginAttempts.delete(key);
-    return false;
-  }
-  return attempt.count >= LOGIN_ATTEMPT_LIMIT;
-}
-
-function recordFailedLogin(key: string): void {
-  const now = Date.now();
-  const previous = loginAttempts.get(key);
-  if (!previous || previous.resetAt <= now) {
-    loginAttempts.set(key, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
-    return;
-  }
-  loginAttempts.set(key, { ...previous, count: previous.count + 1 });
-}
+const DEMO_PROFILE = {
+  idAnggota: 'UMS-JBD-11234', nama: 'Alumni Simulasi', prodi: 'Teknik Informatika',
+  angkatan: 2011, wilayah: 'Jakarta Selatan', siapMentoring: true, tampilDiDirektori: false,
+};
 
 export async function GET() {
-  const session = await getServerSession();
-  if (!session) {
-    return NextResponse.json({
-      authenticated: false,
-      session: null,
-      profile: null,
-    });
+  try {
+    const session = await getServerSession();
+    if (!session) return NextResponse.json({ authenticated: false, session: null, profile: null }, { headers: PRIVATE_HEADERS });
+    let profile = null;
+    if (session.role === 'member') {
+      if (IS_DEMO_MODE && session.sub === 'demo:member') {
+        profile = DEMO_PROFILE;
+      } else {
+        const pendaftar = await findPendaftarById(session.sub);
+        if (pendaftar?.status !== 'disetujui') {
+          return NextResponse.json({ authenticated: false, session: null, profile: null }, { headers: PRIVATE_HEADERS });
+        }
+        profile = pendaftarToUserProfile(pendaftar);
+      }
+    }
+    const { sub, role, exp } = session;
+    return NextResponse.json({ authenticated: true, session: { sub: role === 'admin' ? 'Pengurus IKA UMS' : sub, role, exp }, profile }, { headers: PRIVATE_HEADERS });
+  } catch {
+    return NextResponse.json({ error: 'Sesi belum dapat diperiksa. Coba lagi.' }, { status: 503, headers: PRIVATE_HEADERS });
   }
+}
 
-  let profile: ReturnType<typeof pendaftarToUserProfile> | null = null;
-  if (session.role === 'member') {
-    let pendaftar = await findPendaftarById(session.sub);
-    if (
-      !pendaftar &&
-      (session.sub.startsWith('+62') || session.sub.startsWith('08') || session.sub.startsWith('62'))
-    ) {
-      pendaftar = await findApprovedPendaftarByWhatsApp(session.sub);
-    }
-    if (!pendaftar && session.sub.includes('@')) {
-      pendaftar = await findApprovedPendaftarByEmail(session.sub);
-    }
-
-    if (pendaftar) {
-      profile = pendaftarToUserProfile(pendaftar);
-    } else if (IS_DEMO_MODE) {
-      profile = getDemoMemberProfile();
+function parseProfile(input: unknown): Partial<PendaftarRecord> | null {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const value = input as Record<string, unknown>;
+  const updates: Partial<PendaftarRecord> = {};
+  if ('nama' in value) {
+    if (typeof value.nama !== 'string' || value.nama.trim().length < 3 || value.nama.length > 160 || CONTROL_CHARS.test(value.nama)) return null;
+    updates.namaLengkap = value.nama.trim();
+  }
+  if ('angkatan' in value) {
+    const angkatan = typeof value.angkatan === 'string' || typeof value.angkatan === 'number' ? Number(value.angkatan) : NaN;
+    if (!Number.isInteger(angkatan) || angkatan < 1975 || angkatan > 2030) return null;
+    updates.angkatan = angkatan;
+  }
+  if ('prodi' in value) {
+    if (typeof value.prodi !== 'string' || !FAKULTAS_PRODI_UMS.some(({ prodi }) => prodi.includes(value.prodi as string))) return null;
+    updates.prodi = value.prodi;
+  }
+  if ('wilayah' in value) {
+    if (typeof value.wilayah !== 'string' || !WILAYAH_JABODETABEK.some(({ nama }) => nama === value.wilayah)) return null;
+    updates.wilayah = value.wilayah;
+  }
+  for (const field of ['pekerjaan', 'perusahaan'] as const) {
+    if (field in value) {
+      if (typeof value[field] !== 'string' || value[field].length > 160 || CONTROL_CHARS.test(value[field])) return null;
+      updates[field] = value[field].trim();
     }
   }
-
-  const response = NextResponse.json({
-    authenticated: true,
-    session,
-    profile,
-  });
-
-  // Perpanjang sesi otomatis jika masa aktif tersisa kurang dari separuh (sliding session)
-  if (isSessionExpiringSoon(session)) {
-    const refreshedToken = await signSessionToken({
-      sub: session.sub,
-      role: session.role,
-    });
-    if (refreshedToken) {
-      response.cookies.set({
-        ...getSessionCookieOptions(),
-        value: refreshedToken,
-      });
+  if ('whatsapp' in value) {
+    const whatsapp = typeof value.whatsapp === 'string' && value.whatsapp.length <= 32 ? normalizeIndonesianWhatsApp(value.whatsapp) : null;
+    if (!whatsapp) return null;
+    updates.whatsapp = whatsapp;
+  }
+  for (const field of ['tampilDiDirektori', 'siapMentoring'] as const) {
+    if (field in value) {
+      if (typeof value[field] !== 'boolean') return null;
+      updates[field] = value[field];
     }
   }
-
-  return response;
+  // Email is a verified login identity, not an editable profile attribute.
+  return Object.keys(updates).length > 0 ? updates : null;
 }
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json().catch(() => ({}));
-    const action = body.action || 'login';
-
-    if (action === 'logout') {
-      const response = NextResponse.json({ success: true, message: 'Berhasil keluar' });
-      response.cookies.delete(SESSION_COOKIE_NAME);
-      response.cookies.set({
-        name: SESSION_COOKIE_NAME,
-        value: '',
-        path: '/',
-        maxAge: 0,
-        expires: new Date(0),
-      });
+    const body = await request.json().catch(() => null);
+    if (body?.action === 'logout') {
+      if (!await revokeCurrentSession()) return NextResponse.json({ error: 'Sesi belum dapat diakhiri. Coba lagi.' }, { status: 503 });
+      const response = NextResponse.json({ success: true });
+      response.cookies.set({ ...getSessionCookieOptions(0), value: '' });
       return response;
     }
-
-    if (action === 'update_profile') {
-      const session = await getServerSession();
-      if (!session || session.role !== 'member') {
-        return NextResponse.json(
-          { error: 'Akses ditolak. Sesi masuk anggota diperlukan.' },
-          { status: 401 }
-        );
-      }
-
-      const profileInput = body.profile || {};
-      const updates: Partial<Omit<PendaftarRecord, 'id' | 'status' | 'createdAt'>> = {};
-
-      if (typeof profileInput.nama === 'string' && profileInput.nama.trim().length >= 3) {
-        updates.namaLengkap = profileInput.nama.trim();
-      }
-      if (profileInput.angkatan) {
-        const angk = Number(profileInput.angkatan);
-        if (angk >= 1980 && angk <= 2030) updates.angkatan = angk;
-      }
-      if (typeof profileInput.prodi === 'string' && profileInput.prodi.trim()) {
-        updates.prodi = profileInput.prodi.trim();
-      }
-      if (typeof profileInput.wilayah === 'string' && profileInput.wilayah.trim()) {
-        updates.wilayah = profileInput.wilayah.trim();
-      }
-      if (typeof profileInput.pekerjaan === 'string') {
-        updates.pekerjaan = profileInput.pekerjaan.trim() || undefined;
-      }
-      if (typeof profileInput.perusahaan === 'string') {
-        updates.perusahaan = profileInput.perusahaan.trim() || undefined;
-      }
-      if (typeof profileInput.whatsapp === 'string' && profileInput.whatsapp.trim()) {
-        const norm = normalizeIndonesianWhatsApp(profileInput.whatsapp);
-        if (norm) updates.whatsapp = norm;
-      }
-      if (typeof profileInput.email === 'string') {
-        updates.email = profileInput.email.trim() || undefined;
-      }
-      if (typeof profileInput.fotoUrl === 'string') {
-        updates.fotoUrl = profileInput.fotoUrl.trim() || undefined;
-      }
-      if (typeof profileInput.tampilDiDirektori === 'boolean') {
-        updates.tampilDiDirektori = profileInput.tampilDiDirektori;
-      }
-      if (typeof profileInput.siapMentoring === 'boolean') {
-        updates.siapMentoring = profileInput.siapMentoring;
-      }
-
-      const updatedRecord = await updatePendaftarProfile(session.sub, updates);
-      if (updatedRecord) {
-        return NextResponse.json({
-          success: true,
-          profile: pendaftarToUserProfile(updatedRecord),
-        });
-      }
-
-      if (IS_DEMO_MODE) {
-        return NextResponse.json({
-          success: true,
-          profile: {
-            ...getDemoMemberProfile(),
-            ...profileInput,
-          },
-        });
-      }
-
-      return NextResponse.json(
-        { error: 'Gagal memperbarui profil anggota.' },
-        { status: 400 }
-      );
-    }
-
-    if (action === 'login') {
-      const attemptKey = getLoginAttemptKey(request);
-      if (isLoginRateLimited(attemptKey)) {
-        return NextResponse.json(
-          { error: 'Terlalu banyak percobaan masuk. Coba lagi dalam beberapa menit.' },
-          { status: 429 }
-        );
-      }
-
-      const role: SessionRole = body.role === 'admin' ? 'admin' : 'member';
-      const identifier = String(
-        body.identifier || (role === 'admin' ? 'Pengurus Wilayah' : 'Alumni UMS')
-      ).trim();
-
-      if (identifier.length === 0 || identifier.length > 128) {
-        return NextResponse.json({ error: 'Identitas masuk tidak valid.' }, { status: 400 });
-      }
-
-      let sessionSub = identifier;
-      let memberName: string | undefined = undefined;
-      let memberProfile: ReturnType<typeof pendaftarToUserProfile> | null = null;
-
-      // Verifikasi login anggota (berbasis WhatsApp yang sudah disetujui)
-      if (role === 'member') {
-        const isDemoBypass = IS_DEMO_MODE && body.isDemoClick === true;
-
-        if (!isDemoBypass) {
-          const validWa = normalizeIndonesianWhatsApp(identifier);
-          if (!validWa) {
-            return NextResponse.json(
-              { error: 'Masukkan nomor WhatsApp yang valid (misalnya 081234567890 atau +6281234567890).' },
-              { status: 400 }
-            );
-          }
-
-          const approvedMember = await findApprovedPendaftarByWhatsApp(validWa);
-          if (!approvedMember) {
-            recordFailedLogin(attemptKey);
-            return NextResponse.json(
-              {
-                error:
-                  'Nomor WhatsApp belum terdaftar atau masih menunggu persetujuan pengurus wilayah.',
-              },
-              { status: 403 }
-            );
-          }
-
-          sessionSub = approvedMember.id;
-          memberName = approvedMember.namaLengkap;
-          memberProfile = pendaftarToUserProfile(approvedMember);
-        } else {
-          memberProfile = getDemoMemberProfile();
-          memberName = memberProfile.nama;
-        }
-      }
-
-      // Verifikasi Kode Akses / PIN Pengurus untuk peran Admin
-      if (role === 'admin') {
-        const expectedPasskey = process.env.ADMIN_PASSKEY?.replace(/^[\uFEFF\s]+|[\uFEFF\s]+$/g, '');
-        const providedPasskey = String(body.passkey || '').trim();
-
-        if (!expectedPasskey || expectedPasskey.length < 8) {
-          return NextResponse.json(
-            { error: 'Akses pengurus belum dikonfigurasi dengan aman.' },
-            { status: 503 }
-          );
-        }
-
-        if (providedPasskey.length > 256) {
-          return NextResponse.json({ error: 'Kode akses tidak valid.' }, { status: 400 });
-        }
-
-        // Boleh bypass tanpa passkey hanya jika tombol demo cepat diklik pada mode demo aktif
-        const isDemoBypass = IS_DEMO_MODE && body.isDemoClick === true;
-
-        if (!isDemoBypass && providedPasskey !== expectedPasskey) {
-          recordFailedLogin(attemptKey);
-          return NextResponse.json(
-            { error: 'Kode akses pengurus salah. Silakan periksa kembali kata sandi/PIN pengurus.' },
-            { status: 401 }
-          );
-        }
-      }
-
-      const maxAge = getSessionMaxAgeSeconds();
-      const exp = Math.floor(Date.now() / 1000) + maxAge;
-
-      const token = await signSessionToken({
-        sub: sessionSub,
-        role,
-        exp,
-      });
-
-      if (!token) {
-        return NextResponse.json(
-          { error: 'Gagal menandatangani token sesi. Periksa konfigurasi AUTH_SESSION_SECRET.' },
-          { status: 500 }
-        );
-      }
-
-      loginAttempts.delete(attemptKey);
-
-      const response = NextResponse.json({
-        success: true,
-        role,
-        sub: sessionSub,
-        nama: memberName,
-        profile: memberProfile,
-        isDemo: IS_DEMO_MODE,
-        exp,
-      });
-
-      response.cookies.set({
-        ...getSessionCookieOptions(maxAge),
-        value: token,
-      });
-
+    if (IS_DEMO_MODE && body?.action === 'demo_login' && (body.role === 'member' || body.role === 'admin')) {
+      const token = await signSessionToken({ sub: `demo:${body.role}`, role: body.role });
+      if (!token) return NextResponse.json({ error: 'Sesi simulasi belum dapat dibuat.' }, { status: 503 });
+      const response = NextResponse.json({ success: true, role: body.role });
+      response.cookies.set({ ...getSessionCookieOptions(), value: token });
       return response;
     }
-
-    return NextResponse.json({ error: 'Aksi tidak dikenal' }, { status: 400 });
-  } catch {
-    return NextResponse.json(
-      { error: 'Terjadi kesalahan pemrosesan otentikasi' },
-      { status: 500 }
-    );
+    if (body?.action !== 'update_profile') {
+      return NextResponse.json({ error: 'Gunakan opsi yang tersedia di halaman Masuk.' }, { status: 400 });
+    }
+    const session = await getServerSession();
+    if (session?.role !== 'member') return NextResponse.json({ error: 'Masuk kembali untuk mengubah profil.' }, { status: 401 });
+    if (IS_DEMO_MODE && session.sub === 'demo:member') {
+      return NextResponse.json({ error: 'Perubahan profil tidak disimpan dalam simulasi.' }, { status: 409 });
+    }
+    const updates = parseProfile(body.profile);
+    if (!updates) return NextResponse.json({ error: 'Periksa kembali data profil.' }, { status: 422 });
+    if (MANUAL_WHATSAPP_AUTH && updates.whatsapp !== undefined) {
+      return NextResponse.json({ error: 'Hubungi pengurus untuk mengubah nomor WhatsApp yang dipakai masuk.' }, { status: 409, headers: PRIVATE_HEADERS });
+    }
+    const updated = await updatePendaftarProfile(session.sub, updates);
+    if (!updated) return NextResponse.json({ error: 'Profil belum dapat diperbarui.' }, { status: 409 });
+    revalidateTag('public-community', { expire: 0 });
+    return NextResponse.json({ success: true, profile: pendaftarToUserProfile(updated) }, { headers: PRIVATE_HEADERS });
+  } catch (error) {
+    if (error instanceof DuplicateContactError) {
+      return NextResponse.json({ error: 'Nomor WhatsApp sudah dipakai anggota lain.' }, { status: 409, headers: PRIVATE_HEADERS });
+    }
+    return NextResponse.json({ error: 'Permintaan belum dapat diproses. Coba lagi.' }, { status: 503, headers: PRIVATE_HEADERS });
   }
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
@@ -39,15 +39,20 @@ import {
   EyeOff,
   Globe,
   Image as ImageIcon,
-  ChevronLeft,
-  ChevronRight,
   Clock,
-  ArrowRight,
   X,
-  ExternalLink,
 } from 'lucide-react';
 import type { AgendaItem, PengurusData, KomunitasSettings, LandingContent, BeritaItem } from '@/lib/cms-store';
 import { type LokerItem } from '@/data/loker';
+import { AdminToast, type AdminToastMessage, type AdminToastTone } from '@/components/admin/AdminToast';
+import { AdminTabs } from '@/components/admin/AdminTabs';
+import { AdminPagination } from '@/components/admin/AdminPagination';
+import { ConfirmDialog } from '@/components/admin/ConfirmDialog';
+import { DataError, DataLoading, FormAlert } from '@/components/admin/AdminFeedback';
+import { InvitationStatus, type InviteStatus } from '@/components/admin/InvitationStatus';
+import { EmailLoginDialog, type EmailLoginTarget } from '@/components/admin/EmailLoginDialog';
+import { ManualLinkDialog, type ManualLinkTarget } from '@/components/admin/ManualLinkDialog';
+import { MANUAL_WHATSAPP_AUTH } from '@/lib/config';
 
 interface PendaftarItem {
   id: string;
@@ -62,7 +67,94 @@ interface PendaftarItem {
   siapMentoring: boolean;
   tampilDiDirektori: boolean;
   status: 'menunggu' | 'disetujui' | 'ditolak';
+  inviteStatus?: InviteStatus;
   createdAt: string;
+}
+
+type AdminTabId = 'pendaftar' | 'agenda' | 'loker' | 'berita' | 'pengurus' | 'landing' | 'settings';
+type LoadState = 'loading' | 'ready' | 'error';
+type PendaftarSort = 'terbaru' | 'terlama' | 'nama';
+type StatusFilter = 'semua' | PendaftarItem['status'];
+type ActionResult = { ok: boolean; message: string };
+
+interface ConfirmRequest {
+  key: string;
+  title: string;
+  description: string;
+  confirmLabel: string;
+  pendingLabel: string;
+  action: () => Promise<ActionResult>;
+}
+
+interface ContentPayload {
+  agendas?: AgendaItem[];
+  lokers?: LokerItem[];
+  beritas?: BeritaItem[];
+  pengurus?: PengurusData;
+  settings?: KomunitasSettings;
+  landing?: LandingContent;
+}
+
+interface ApiBody extends ContentPayload {
+  success?: boolean;
+  error?: string;
+  message?: string;
+  items?: PendaftarItem[];
+  item?: Partial<PendaftarItem>;
+  inviteStatus?: string;
+  invitationStatus?: string;
+}
+
+const PENDAFTAR_PAGE_SIZE = 10;
+
+class LoadError extends Error {}
+
+const NETWORK_LOAD_MESSAGE = 'Tidak dapat terhubung ke server. Periksa koneksi Anda lalu coba lagi.';
+
+async function readJson(res: Response): Promise<ApiBody | null> {
+  return (await res.json().catch(() => null)) as ApiBody | null;
+}
+
+function parseInviteStatus(body: ApiBody | null): InviteStatus | undefined {
+  const value = body?.inviteStatus ?? body?.invitationStatus;
+  return value === 'sent' || value === 'failed' || value === 'not_sent' ? value : undefined;
+}
+
+async function fetchPendaftarItems(): Promise<PendaftarItem[]> {
+  const res = await fetch('/api/pendaftaran');
+  const body = await readJson(res);
+  if (!res.ok) throw new LoadError(body?.error || `Server menolak permintaan (status ${res.status}).`);
+  if (!body || !Array.isArray(body.items)) throw new LoadError('Format data pendaftar dari server tidak dikenali.');
+  return body.items;
+}
+
+async function fetchContent(): Promise<ContentPayload> {
+  const res = await fetch('/api/admin/content');
+  const body = await readJson(res);
+  if (!res.ok) throw new LoadError(body?.error || `Server menolak permintaan (status ${res.status}).`);
+  if (!body) throw new LoadError('Format data konten dari server tidak dikenali.');
+  return body;
+}
+
+const MONTH_INDEX: Record<string, number> = {
+  jan: 0, januari: 0, feb: 1, februari: 1, mar: 2, maret: 2, apr: 3, april: 3,
+  mei: 4, jun: 5, juni: 5, jul: 6, juli: 6, agu: 7, agt: 7, agustus: 7,
+  sep: 8, sept: 8, september: 8, okt: 9, oktober: 9, nov: 10, november: 10, des: 11, desember: 11,
+};
+
+/** Agenda dates are free text ("Sabtu, 28 Nov 2026"); unparseable dates are treated as still active. */
+function isAgendaUpcoming(text: string, today: Date): boolean {
+  const match = text.match(/(\d{1,2})\s+([A-Za-z]+)\.?\s+(\d{4})/);
+  if (!match) return true;
+  const month = MONTH_INDEX[match[2].toLowerCase()];
+  if (month === undefined) return true;
+  return new Date(Number(match[3]), month, Number(match[1])) >= today;
+}
+
+function formatRegistrationDate(iso: string): string | null {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
 const adminFieldClass =
@@ -112,46 +204,38 @@ const BLANK_BERITA = {
 
 export default function AdminDashboardClient() {
   const router = useRouter();
-  const [activeTab, setActiveTab] = useState<'pendaftar' | 'agenda' | 'loker' | 'berita' | 'pengurus' | 'landing' | 'settings'>('pendaftar');
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
-
-  // Tab horizontal scroll support
-  const tabScrollRef = React.useRef<HTMLDivElement>(null);
-  const [canScrollLeft, setCanScrollLeft] = useState(false);
-  const [canScrollRight, setCanScrollRight] = useState(false);
-
-  const checkTabScroll = () => {
-    const el = tabScrollRef.current;
-    if (!el) return;
-    setCanScrollLeft(el.scrollLeft > 6);
-    setCanScrollRight(el.scrollLeft < el.scrollWidth - el.clientWidth - 6);
-  };
-
-  useEffect(() => {
-    const timer = setTimeout(checkTabScroll, 150);
-    window.addEventListener('resize', checkTabScroll);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener('resize', checkTabScroll);
-    };
-  }, [activeTab]);
-
-  const scrollTabs = (direction: 'left' | 'right') => {
-    const el = tabScrollRef.current;
-    if (!el) return;
-    el.scrollBy({
-      left: direction === 'left' ? -280 : 280,
-      behavior: 'smooth',
-    });
-    setTimeout(checkTabScroll, 320);
-  };
+  const [activeTab, setActiveTab] = useState<AdminTabId>('pendaftar');
+  const [toast, setToast] = useState<(AdminToastMessage & { inModal: boolean }) | null>(null);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [pendaftarState, setPendaftarState] = useState<LoadState>('loading');
+  const [contentState, setContentState] = useState<LoadState>('loading');
+  const [pendaftarError, setPendaftarError] = useState<string | null>(null);
+  const [contentError, setContentError] = useState<string | null>(null);
+  const [pendingKeys, setPendingKeys] = useState<string[]>([]);
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [emailTarget, setEmailTarget] = useState<EmailLoginTarget | null>(null);
+  const [manualLinkTarget, setManualLinkTarget] = useState<ManualLinkTarget | null>(null);
+  const [emailSaved, setEmailSaved] = useState(false);
+  const [emailError, setEmailError] = useState<string | null>(null);
+  const [contentConflict, setContentConflict] = useState(false);
+  const [today] = useState(() => {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    return d;
+  });
+  const toastTimer = useRef(0);
+  const toastSeq = useRef(0);
+  const modalOpenRef = useRef(false);
+  const pendingRef = useRef<Set<string>>(new Set());
 
   // 1. Data Pendaftar
   const [pendaftarList, setPendaftarList] = useState<PendaftarItem[]>([]);
   const [statusFilter, setStatusFilter] = useState<'semua' | 'menunggu' | 'disetujui' | 'ditolak'>('semua');
   const [wilayahFilter, setWilayahFilter] = useState<string>('semua');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [sortOrder, setSortOrder] = useState<PendaftarSort>('terbaru');
+  const [page, setPage] = useState(1);
 
   // 2. Data Agenda / Kopdar
   const [agendaList, setAgendaList] = useState<AgendaItem[]>([]);
@@ -225,155 +309,375 @@ export default function AdminDashboardClient() {
   // Form State: Tambah Agenda Baru
   const [newAgenda, setNewAgenda] = useState({ ...BLANK_AGENDA });
 
-  // Notifikasi Toast Helper
-  const showToast = (msg: string) => {
-    setToastMsg(msg);
-    setTimeout(() => {
-      setToastMsg((prev) => (prev === msg ? null : prev));
-    }, 4000);
+  // Notifikasi: sukses/peringatan hilang otomatis, galat bertahan sampai ditutup
+  const dismissToast = useCallback(() => {
+    clearTimeout(toastTimer.current);
+    setToast(null);
+  }, []);
+
+  const showToast = useCallback((message: string, tone: AdminToastTone = 'success') => {
+    clearTimeout(toastTimer.current);
+    toastSeq.current += 1;
+    const id = toastSeq.current;
+    setToast({ id, message, tone, inModal: modalOpenRef.current });
+    toastTimer.current =
+      tone === 'error' ? 0 : window.setTimeout(() => setToast((prev) => (prev?.id === id ? null : prev)), 6000);
+  }, []);
+
+  useEffect(() => () => clearTimeout(toastTimer.current), []);
+
+  const modalOpen =
+    manualAlumniOpen || agendaModalOpen || lokerModalOpen || beritaModalOpen || confirmRequest !== null || emailTarget !== null;
+  useEffect(() => {
+    modalOpenRef.current = modalOpen;
+  }, [modalOpen]);
+
+  // Galat yang terjadi saat modal terbuka juga ditampilkan di dalam modal (live region halaman disembunyikan dari pembaca layar)
+  const modalError = modalOpen && toast?.tone === 'error' && toast.inModal ? toast.message : null;
+  const dialogChange = (setter: (open: boolean) => void) => (open: boolean) => {
+    setter(open);
+    if (!open) setToast((prev) => (prev && prev.inModal && prev.tone === 'error' ? null : prev));
   };
 
-  // Muat Data Pendaftar & CMS Content
-  const loadData = async () => {
-    setIsLoading(true);
+  // Cegah aksi ganda: satu kunci hanya boleh berjalan satu kali pada satu waktu
+  const runExclusive = useCallback(async (key: string, task: () => Promise<void>) => {
+    if (pendingRef.current.has(key)) return;
+    pendingRef.current.add(key);
+    setPendingKeys([...pendingRef.current]);
     try {
-      // Fetch pendaftar
-      const resPendaftar = await fetch('/api/pendaftaran');
-      const dataPendaftar = await resPendaftar.json();
-      if (dataPendaftar && Array.isArray(dataPendaftar.items)) {
-        setPendaftarList(dataPendaftar.items);
-      }
-
-      // Fetch CMS Content (Agenda, Pengurus, Settings, Lokers)
-      const resContent = await fetch('/api/admin/content');
-      const dataContent = await resContent.json();
-      if (dataContent) {
-        if (Array.isArray(dataContent.agendas)) {
-          setAgendaList(dataContent.agendas);
-        }
-        if (Array.isArray(dataContent.lokers)) {
-          setLokerList(dataContent.lokers);
-        }
-        if (Array.isArray(dataContent.beritas)) {
-          setBeritaList(dataContent.beritas);
-        }
-        if (dataContent.pengurus) {
-          setPengurusData(dataContent.pengurus);
-        }
-        if (dataContent.settings) {
-          setSettingsData(dataContent.settings);
-        }
-        if (dataContent.landing) {
-          setLandingData(dataContent.landing);
-        }
-      }
-    } catch {
-      showToast('Gagal memuat data dari server.');
+      await task();
     } finally {
-      setIsLoading(false);
+      pendingRef.current.delete(key);
+      setPendingKeys([...pendingRef.current]);
+    }
+  }, []);
+  const isPending = (key: string) => pendingKeys.includes(key);
+
+  // Muat data pendaftar & konten CMS (terpisah agar galat satu sumber tidak menyamar sebagai data kosong)
+  const applyPendaftar = useCallback((items: PendaftarItem[]) => {
+    setPendaftarList(items);
+    setPendaftarError(null);
+    setPendaftarState('ready');
+  }, []);
+  const failPendaftar = useCallback((error: unknown) => {
+    setPendaftarError(error instanceof LoadError ? error.message : NETWORK_LOAD_MESSAGE);
+    setPendaftarState('error');
+  }, []);
+  const applyContent = useCallback((data: ContentPayload) => {
+    if (Array.isArray(data.agendas)) setAgendaList(data.agendas);
+    if (Array.isArray(data.lokers)) setLokerList(data.lokers);
+    if (Array.isArray(data.beritas)) setBeritaList(data.beritas);
+    if (data.pengurus) setPengurusData(data.pengurus);
+    if (data.settings) setSettingsData(data.settings);
+    if (data.landing) setLandingData(data.landing);
+    setContentError(null);
+    setContentState('ready');
+  }, []);
+  const failContent = useCallback((error: unknown) => {
+    setContentError(error instanceof LoadError ? error.message : NETWORK_LOAD_MESSAGE);
+    setContentState('error');
+  }, []);
+
+  const loadPendaftar = async (silent: boolean): Promise<boolean> => {
+    try {
+      applyPendaftar(await fetchPendaftarItems());
+      return true;
+    } catch (error) {
+      if (!silent) failPendaftar(error);
+      return false;
+    }
+  };
+
+  const loadContent = async (silent: boolean): Promise<boolean> => {
+    try {
+      applyContent(await fetchContent());
+      return true;
+    } catch (error) {
+      if (!silent) failContent(error);
+      return false;
     }
   };
 
   useEffect(() => {
-    let isSubscribed = true;
-    const initData = async () => {
-      try {
-        const [resPendaftar, resContent] = await Promise.all([
-          fetch('/api/pendaftaran'),
-          fetch('/api/admin/content'),
-        ]);
-        const dataPendaftar = await resPendaftar.json();
-        const dataContent = await resContent.json();
+    fetchPendaftarItems().then(applyPendaftar, failPendaftar);
+    fetchContent().then(applyContent, failContent);
+  }, [applyPendaftar, failPendaftar, applyContent, failContent]);
 
-        if (!isSubscribed) return;
+  const retryPendaftar = () => {
+    setPendaftarState('loading');
+    void loadPendaftar(false);
+  };
+  const retryContent = () => {
+    setContentState('loading');
+    void loadContent(false);
+  };
 
-        if (dataPendaftar && Array.isArray(dataPendaftar.items)) {
-          setPendaftarList(dataPendaftar.items);
-        }
-        if (dataContent) {
-          if (Array.isArray(dataContent.agendas)) {
-            setAgendaList(dataContent.agendas);
-          }
-          if (Array.isArray(dataContent.lokers)) {
-            setLokerList(dataContent.lokers);
-          }
-          if (Array.isArray(dataContent.beritas)) {
-            setBeritaList(dataContent.beritas);
-          }
-          if (dataContent.pengurus) {
-            setPengurusData(dataContent.pengurus);
-          }
-          if (dataContent.settings) {
-            setSettingsData(dataContent.settings);
-          }
-          if (dataContent.landing) {
-            setLandingData(dataContent.landing);
-          }
-        }
-      } catch {
-        // Abaikan atau tampilkan pesan kesalahan jika diperlukan
+  const refreshPendaftar = async () => {
+    setIsRefreshing(true);
+    const ok = await loadPendaftar(true);
+    setIsRefreshing(false);
+    return ok;
+  };
+  const refreshContent = async () => {
+    setIsRefreshing(true);
+    const ok = await loadContent(true);
+    setIsRefreshing(false);
+    return ok;
+  };
+
+  // Galat penyimpanan konten; 409 berarti pengurus lain mengubah konten lebih dulu
+  const reportContentError = (res: Response, data: ApiBody | null, fallback: string) => {
+    if (res.status === 409) setContentConflict(true);
+    showToast(data?.error || fallback, 'error');
+  };
+  const reloadContent = () =>
+    runExclusive('reload-content', async () => {
+      const ok = await refreshContent();
+      if (ok) {
+        setContentConflict(false);
+        showToast('Konten terbaru berhasil dimuat.');
+      } else {
+        showToast('Konten gagal dimuat ulang. Coba lagi.', 'error');
       }
-    };
+    });
 
-    void initData();
+  const notifySaved = (message: string, refreshed: boolean) =>
+    showToast(
+      refreshed ? message : `${message} Namun daftar belum dapat disegarkan; muat ulang halaman.`,
+      refreshed ? 'success' : 'warning'
+    );
 
-    return () => {
-      isSubscribed = false;
-    };
-  }, []);
+  // Konfirmasi aksi destruktif lewat modal yang dapat diakses
+  const runConfirm = () => {
+    const request = confirmRequest;
+    if (!request) return;
+    void runExclusive(request.key, async () => {
+      const result = await request.action();
+      if (result.ok) {
+        setConfirmRequest(null);
+        setConfirmError(null);
+        showToast(result.message);
+      } else {
+        setConfirmError(result.message);
+      }
+    });
+  };
+  const cancelConfirm = () => {
+    setConfirmRequest(null);
+    setConfirmError(null);
+  };
+
+  const requestContentDelete = (opts: {
+    key: string;
+    title: string;
+    description: string;
+    type: 'agenda-delete' | 'loker-delete' | 'berita-delete';
+    id: string;
+    success: string;
+    failure: string;
+    onDeleted: () => void;
+  }) => {
+    setConfirmError(null);
+    setConfirmRequest({
+      key: opts.key,
+      title: opts.title,
+      description: opts.description,
+      confirmLabel: 'Hapus',
+      pendingLabel: 'Menghapus...',
+      action: async () => {
+        try {
+          const res = await fetch('/api/admin/content', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ type: opts.type, id: opts.id }),
+          });
+          if (res.ok) {
+            opts.onDeleted();
+            return { ok: true, message: opts.success };
+          }
+          const data = await readJson(res);
+          if (res.status === 409) setContentConflict(true);
+          return { ok: false, message: data?.error || opts.failure };
+        } catch {
+          return { ok: false, message: 'Terjadi kendala jaringan. Data belum dihapus.' };
+        }
+      },
+    });
+  };
 
   // Handler: Verifikasi Status Pendaftar
-  const handleUpdateStatus = async (id: string, status: 'disetujui' | 'ditolak' | 'menunggu') => {
+  const handleUpdateStatus = (id: string, status: 'disetujui' | 'ditolak' | 'menunggu') =>
+    runExclusive(`pendaftar:${id}`, async () => {
+      try {
+        const res = await fetch('/api/pendaftaran', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, status }),
+        });
+        const data = await readJson(res);
+        const invite = parseInviteStatus(data);
+        if (!res.ok || data?.success === false) {
+          showToast(data?.error || 'Gagal memperbarui status pendaftar.', 'error');
+          return;
+        }
+        setPendaftarList((prev) =>
+          prev.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  ...(data?.item && data.item.id === id ? data.item : {}),
+                  status,
+                  ...(invite ? { inviteStatus: invite } : {}),
+                }
+              : item
+          )
+        );
+        showToast(
+          MANUAL_WHATSAPP_AUTH && status === 'disetujui'
+            ? 'Pendaftar disetujui. Buat tautan masuk untuk dikirim manual lewat WhatsApp.'
+            : data?.message || `Status alumni berhasil diubah menjadi: ${status}.`,
+          invite === 'failed' && !MANUAL_WHATSAPP_AUTH ? 'warning' : 'success'
+        );
+      } catch {
+        showToast('Terjadi kendala jaringan. Status belum berubah.', 'error');
+      }
+    });
+
+  // Kirim (ulang) undangan email, terpisah dari status persetujuan
+  const sendInvitation = async (id: string): Promise<ActionResult> => {
     try {
       const res = await fetch('/api/pendaftaran', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id, status }),
+        body: JSON.stringify({ id, action: 'resend-invitation' }),
       });
-      if (res.ok) {
-        setPendaftarList((prev) =>
-          prev.map((item) => (item.id === id ? { ...item, status } : item))
-        );
-        if (status === 'disetujui') {
-          showToast('Status disetujui! Klik tombol "Kirim Info WA" untuk mengirim pesan ke alumni.');
-        } else {
-          showToast(`Status alumni berhasil diubah menjadi: ${status}.`);
-        }
-      } else {
-        const errorData = await res.json().catch(() => ({}));
-        showToast(errorData.error || 'Gagal memperbarui status pendaftar.');
+      const data = await readJson(res);
+      const invite = parseInviteStatus(data);
+      if (invite) {
+        setPendaftarList((prev) => prev.map((item) => (item.id === id ? { ...item, inviteStatus: invite } : item)));
       }
+      if (!res.ok || data?.success === false) {
+        return { ok: false, message: data?.error || 'Undangan email gagal dikirim ulang.' };
+      }
+      return { ok: true, message: data?.message || 'Undangan email berhasil dikirim ulang.' };
     } catch {
-      showToast('Terjadi kendala jaringan.');
+      return { ok: false, message: 'Terjadi kendala jaringan. Undangan belum dikirim.' };
     }
   };
+  const handleResendInvitation = (id: string) =>
+    runExclusive(`pendaftar:${id}`, async () => {
+      const result = await sendInvitation(id);
+      showToast(result.message, result.ok ? 'success' : 'error');
+    });
 
-  // Handler: Hapus Data Pendaftar
-  const handleDeletePendaftar = async (id: string, nama: string) => {
-    if (!confirm(`Hapus data pendaftar "${nama}"? Tindakan ini tidak dapat dibatalkan.`)) return;
-    try {
-      const res = await fetch('/api/pendaftaran', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id }),
-      });
-      if (res.ok) {
-        setPendaftarList((prev) => prev.filter((item) => item.id !== id));
-        showToast('Data pendaftar berhasil dihapus.');
-      } else {
-        showToast('Gagal menghapus data pendaftar.');
+  // Handler: Hapus Data Pendaftar (setelah konfirmasi)
+  const requestDeletePendaftar = (id: string, nama: string) => {
+    setConfirmError(null);
+    setConfirmRequest({
+      key: `pendaftar:${id}`,
+      title: 'Hapus data pendaftar?',
+      description: `Data "${nama}" akan dihapus permanen dan tidak dapat dikembalikan.`,
+      confirmLabel: 'Hapus Data',
+      pendingLabel: 'Menghapus...',
+      action: async () => {
+        try {
+          const res = await fetch('/api/pendaftaran', {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id }),
+          });
+          const data = await readJson(res);
+          if (res.ok && data?.success !== false) {
+            setPendaftarList((prev) => prev.filter((item) => item.id !== id));
+            return { ok: true, message: 'Data pendaftar berhasil dihapus.' };
+          }
+          return { ok: false, message: data?.error || 'Gagal menghapus data pendaftar.' };
+        } catch {
+          return { ok: false, message: 'Terjadi kendala jaringan. Data belum dihapus.' };
+        }
+      },
+    });
+  };
+
+  // Atur email login (anggota lama yang hanya punya WhatsApp)
+  const openEmailDialog = (item: PendaftarItem) => {
+    setEmailError(null);
+    setEmailSaved(false);
+    setEmailTarget({
+      id: item.id,
+      nama: item.namaLengkap,
+      email: item.email ?? '',
+      canResend: item.status === 'disetujui',
+    });
+  };
+  const closeEmailDialog = () => {
+    setEmailTarget(null);
+    setEmailSaved(false);
+    setEmailError(null);
+  };
+  const handleSetEmail = (email: string) => {
+    const target = emailTarget;
+    if (!target) return;
+    void runExclusive(`pendaftar:${target.id}`, async () => {
+      setEmailError(null);
+      try {
+        const res = await fetch('/api/pendaftaran', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: target.id, action: 'set-email', email }),
+        });
+        const data = await readJson(res);
+        if (!res.ok || data?.success === false) {
+          setEmailError(
+            data?.error ||
+              (res.status === 409
+                ? 'Email sudah dipakai anggota lain.'
+                : res.status === 400 || res.status === 422
+                  ? 'Format email tidak valid.'
+                  : 'Gagal menyimpan email login.')
+          );
+          return;
+        }
+        const invite = parseInviteStatus(data);
+        setPendaftarList((prev) =>
+          prev.map((item) =>
+            item.id === target.id
+              ? {
+                  ...item,
+                  email,
+                  ...(data?.item && data.item.id === target.id ? data.item : {}),
+                  ...(invite ? { inviteStatus: invite } : {}),
+                }
+              : item
+          )
+        );
+        setEmailTarget({ ...target, email: data?.item?.email ?? email });
+        setEmailSaved(true);
+      } catch {
+        setEmailError('Terjadi kendala jaringan. Email belum tersimpan.');
       }
-    } catch {
-      showToast('Terjadi kendala jaringan.');
-    }
+    });
+  };
+  const handleResendFromEmailDialog = () => {
+    const target = emailTarget;
+    if (!target) return;
+    void runExclusive(`pendaftar:${target.id}`, async () => {
+      setEmailError(null);
+      const result = await sendInvitation(target.id);
+      if (result.ok) {
+        closeEmailDialog();
+        showToast(result.message);
+      } else {
+        setEmailError(result.message);
+      }
+    });
   };
 
   // Handler: Simpan Alumni Manual
-  const handleSaveManualAlumni = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const saveManualAlumni = async () => {
     const cleanWa = normalizeIndonesianWhatsApp(newAlumni.whatsapp);
     if (!cleanWa) {
-      showToast('Nomor WhatsApp Indonesia tidak valid.');
+      showToast('Nomor WhatsApp Indonesia tidak valid.', 'error');
       return;
     }
 
@@ -387,9 +691,8 @@ export default function AdminDashboardClient() {
           agreeConsent: true,
         }),
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        showToast('Data alumni berhasil ditambahkan.');
+      const data = await readJson(res);
+      if (res.ok && data?.success) {
         setManualAlumniOpen(false);
         setNewAlumni({
           namaLengkap: '',
@@ -404,13 +707,17 @@ export default function AdminDashboardClient() {
           tampilDiDirektori: true,
           status: 'disetujui',
         });
-        loadData();
+        notifySaved('Data alumni berhasil ditambahkan.', await refreshPendaftar());
       } else {
-        showToast(data.error || 'Gagal menyimpan data alumni.');
+        showToast(data?.error || 'Gagal menyimpan data alumni.', 'error');
       }
     } catch {
-      showToast('Terjadi kesalahan jaringan.');
+      showToast('Terjadi kesalahan jaringan. Data alumni belum tersimpan.', 'error');
     }
+  };
+  const handleSaveManualAlumni = (e: React.FormEvent) => {
+    e.preventDefault();
+    void runExclusive('save-alumni', saveManualAlumni);
   };
 
   // Buka modal: tambah / ubah jadwal
@@ -436,10 +743,9 @@ export default function AdminDashboardClient() {
   };
 
   // Handler: Simpan Agenda Baru / Perubahan Agenda
-  const handleSaveAgenda = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const saveAgenda = async () => {
     if (!newAgenda.judul.trim() || !newAgenda.tanggalWIB.trim() || !newAgenda.lokasi.trim()) {
-      showToast('Judul, tanggal, dan lokasi agenda wajib diisi.');
+      showToast('Judul, tanggal, dan lokasi agenda wajib diisi.', 'error');
       return;
     }
 
@@ -452,47 +758,39 @@ export default function AdminDashboardClient() {
           data: { ...newAgenda, id: editingAgendaId || undefined },
         }),
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        showToast(
-          editingAgendaId
-            ? 'Perubahan jadwal berhasil disimpan.'
-            : 'Jadwal kopdar baru berhasil disimpan.'
-        );
+      const data = await readJson(res);
+      if (res.ok && data?.success) {
+        const message = editingAgendaId
+          ? 'Perubahan jadwal berhasil disimpan.'
+          : 'Jadwal kopdar baru berhasil disimpan.';
         setAgendaModalOpen(false);
         setEditingAgendaId(null);
         setNewAgenda({ ...BLANK_AGENDA });
-        loadData();
+        notifySaved(message, await refreshContent());
       } else {
-        showToast(data.error || 'Gagal menyimpan jadwal.');
+        reportContentError(res, data, 'Gagal menyimpan jadwal.');
       }
     } catch {
-      showToast('Terjadi kesalahan jaringan.');
+      showToast('Terjadi kesalahan jaringan. Jadwal belum tersimpan.', 'error');
     }
+  };
+  const handleSaveAgenda = (e: React.FormEvent) => {
+    e.preventDefault();
+    void runExclusive('save-agenda', saveAgenda);
   };
 
-  // Handler: Hapus Agenda
-  const handleDeleteAgenda = async (id: string) => {
-    if (!confirm('Yakin ingin menghapus jadwal kegiatan ini?')) return;
-    try {
-      const res = await fetch('/api/admin/content', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          type: 'agenda-delete',
-          id,
-        }),
-      });
-      if (res.ok) {
-        showToast('Jadwal kegiatan berhasil dihapus.');
-        setAgendaList((prev) => prev.filter((a) => a.id !== id));
-      } else {
-        showToast('Gagal menghapus jadwal.');
-      }
-    } catch {
-      showToast('Terjadi kesalahan.');
-    }
-  };
+  // Handler: Hapus Agenda (setelah konfirmasi)
+  const requestDeleteAgenda = (agenda: AgendaItem) =>
+    requestContentDelete({
+      key: `agenda:${agenda.id}`,
+      title: 'Hapus jadwal kegiatan?',
+      description: `Jadwal "${agenda.judul}" akan dihapus permanen dan tidak dapat dikembalikan.`,
+      type: 'agenda-delete',
+      id: agenda.id,
+      success: 'Jadwal kegiatan berhasil dihapus.',
+      failure: 'Gagal menghapus jadwal.',
+      onDeleted: () => setAgendaList((prev) => prev.filter((a) => a.id !== agenda.id)),
+    });
 
   // Buka modal: tambah / ubah lowongan
   const openLokerCreate = () => {
@@ -522,8 +820,7 @@ export default function AdminDashboardClient() {
   };
 
   // Handler: Simpan Loker Baru / Perubahan Loker
-  const handleSaveLoker = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const saveLoker = async () => {
     try {
       const kualifikasiArray = newLoker.kualifikasi
         .split('\n')
@@ -549,45 +846,38 @@ export default function AdminDashboardClient() {
       });
 
       if (res.ok) {
+        const message = editingLokerId
+          ? 'Perubahan info lowongan kerja berhasil disimpan.'
+          : 'Info lowongan kerja berhasil disimpan dan diterbitkan.';
         setLokerModalOpen(false);
         setEditingLokerId(null);
         setNewLoker({ ...BLANK_LOKER });
-        await loadData();
-        showToast(
-          editingLokerId
-            ? 'Perubahan info lowongan kerja berhasil disimpan.'
-            : 'Info lowongan kerja berhasil disimpan dan diterbitkan.'
-        );
+        notifySaved(message, await refreshContent());
       } else {
-        showToast('Gagal menerbitkan lowongan kerja.');
+        const data = await readJson(res);
+        reportContentError(res, data, 'Gagal menerbitkan lowongan kerja.');
       }
     } catch {
-      showToast('Terjadi kesalahan jaringan.');
+      showToast('Terjadi kesalahan jaringan. Lowongan belum tersimpan.', 'error');
     }
+  };
+  const handleSaveLoker = (e: React.FormEvent) => {
+    e.preventDefault();
+    void runExclusive('save-loker', saveLoker);
   };
 
-  // Handler: Hapus Loker
-  const handleDeleteLoker = async (id: string) => {
-    if (!confirm('Yakin ingin menghapus info lowongan kerja ini?')) return;
-    try {
-      const res = await fetch('/api/admin/content', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          type: 'loker-delete',
-          id,
-        }),
-      });
-      if (res.ok) {
-        setLokerList((prev) => prev.filter((item) => item.id !== id));
-        showToast('Info lowongan kerja berhasil dihapus.');
-      } else {
-        showToast('Gagal menghapus lowongan kerja.');
-      }
-    } catch {
-      showToast('Terjadi kesalahan jaringan.');
-    }
-  };
+  // Handler: Hapus Loker (setelah konfirmasi)
+  const requestDeleteLoker = (loker: LokerItem) =>
+    requestContentDelete({
+      key: `loker:${loker.id}`,
+      title: 'Hapus info lowongan kerja?',
+      description: `Lowongan "${loker.posisi}" di ${loker.perusahaan} akan dihapus permanen dan tidak dapat dikembalikan.`,
+      type: 'loker-delete',
+      id: loker.id,
+      success: 'Info lowongan kerja berhasil dihapus.',
+      failure: 'Gagal menghapus lowongan kerja.',
+      onDeleted: () => setLokerList((prev) => prev.filter((item) => item.id !== loker.id)),
+    });
 
   // Handler Buka Modal Berita
   const openBeritaCreate = () => {
@@ -620,14 +910,13 @@ export default function AdminDashboardClient() {
     setBeritaModalOpen(true);
   };
 
-  const handleSaveBerita = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const saveBerita = async () => {
     if (!newBerita.judul.trim()) {
-      showToast('Judul dokumentasi/berita wajib diisi.');
+      showToast('Judul dokumentasi/berita wajib diisi.', 'error');
       return;
     }
     if (!newBerita.ringkasan.trim()) {
-      showToast('Ringkasan singkat wajib diisi.');
+      showToast('Ringkasan singkat wajib diisi.', 'error');
       return;
     }
 
@@ -647,77 +936,72 @@ export default function AdminDashboardClient() {
       });
 
       if (res.ok) {
+        const message = editingBeritaId
+          ? 'Perubahan berita & dokumentasi berhasil disimpan.'
+          : 'Berita & dokumentasi kegiatan berhasil diterbitkan.';
         setBeritaModalOpen(false);
         setEditingBeritaId(null);
         setNewBerita({ ...BLANK_BERITA });
-        await loadData();
-        showToast(
-          editingBeritaId
-            ? 'Perubahan berita & dokumentasi berhasil disimpan.'
-            : 'Berita & dokumentasi kegiatan berhasil diterbitkan.'
-        );
+        notifySaved(message, await refreshContent());
       } else {
-        showToast('Gagal menyimpan berita & dokumentasi.');
+        const data = await readJson(res);
+        reportContentError(res, data, 'Gagal menyimpan berita & dokumentasi.');
       }
     } catch {
-      showToast('Terjadi kendala jaringan.');
+      showToast('Terjadi kendala jaringan. Berita belum tersimpan.', 'error');
     }
+  };
+  const handleSaveBerita = (e: React.FormEvent) => {
+    e.preventDefault();
+    void runExclusive('save-berita', saveBerita);
   };
 
-  const handleDeleteBerita = async (id: string, judul: string) => {
-    if (!confirm(`Hapus dokumentasi/berita "${judul}"? Tindakan ini tidak dapat dibatalkan.`)) return;
-    try {
-      const res = await fetch('/api/admin/content', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          type: 'berita-delete',
-          id,
-        }),
-      });
-      if (res.ok) {
-        setBeritaList((prev) => prev.filter((item) => item.id !== id));
-        showToast('Dokumentasi/berita berhasil dihapus.');
-      } else {
-        showToast('Gagal menghapus berita.');
-      }
-    } catch {
-      showToast('Terjadi kesalahan jaringan.');
-    }
-  };
+  const requestDeleteBerita = (item: BeritaItem) =>
+    requestContentDelete({
+      key: `berita:${item.id}`,
+      title: 'Hapus dokumentasi/berita?',
+      description: `"${item.judul}" akan dihapus permanen dan tidak dapat dikembalikan.`,
+      type: 'berita-delete',
+      id: item.id,
+      success: 'Dokumentasi/berita berhasil dihapus.',
+      failure: 'Gagal menghapus berita.',
+      onDeleted: () => setBeritaList((prev) => prev.filter((b) => b.id !== item.id)),
+    });
 
-  const handleTogglePublishBerita = async (item: BeritaItem) => {
-    try {
-      const updated = { ...item, published: !item.published };
-      const res = await fetch('/api/admin/content', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          type: 'berita',
-          data: updated,
-        }),
-      });
-      if (res.ok) {
-        setBeritaList((prev) => prev.map((b) => (b.id === item.id ? updated : b)));
-        showToast(
-          updated.published
-            ? 'Dokumentasi kini tayang di web publik.'
-            : 'Dokumentasi diubah menjadi draft internal.'
-        );
-      } else {
-        showToast('Gagal mengubah status publikasi.');
+  const handleTogglePublishBerita = (item: BeritaItem) =>
+    runExclusive(`berita:${item.id}`, async () => {
+      try {
+        const updated = { ...item, published: !item.published };
+        const res = await fetch('/api/admin/content', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'berita',
+            data: updated,
+          }),
+        });
+        if (res.ok) {
+          setBeritaList((prev) => prev.map((b) => (b.id === item.id ? updated : b)));
+          showToast(
+            updated.published
+              ? 'Dokumentasi kini tayang di web publik.'
+              : 'Dokumentasi diubah menjadi draft internal.'
+          );
+        } else {
+          const data = await readJson(res);
+          reportContentError(res, data, 'Gagal mengubah status publikasi.');
+        }
+      } catch {
+        showToast('Terjadi kendala jaringan. Status publikasi belum berubah.', 'error');
       }
-    } catch {
-      showToast('Terjadi kendala jaringan.');
-    }
-  };
+    });
 
   const handleBeritaPhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     if (!file.type.startsWith('image/')) {
-      showToast('Format berkas harus berupa gambar (JPG, PNG, atau WebP).');
+      showToast('Format berkas harus berupa gambar (JPG, PNG, atau WebP).', 'error');
       return;
     }
 
@@ -754,7 +1038,7 @@ export default function AdminDashboardClient() {
       };
       img.onerror = () => {
         setFotoUploadLoading(false);
-        showToast('Gagal memproses gambar.');
+        showToast('Gagal memproses gambar.', 'error');
       };
       img.src = event.target?.result as string;
     };
@@ -762,8 +1046,7 @@ export default function AdminDashboardClient() {
   };
 
   // Handler: Simpan Data Pengurus
-  const handleSavePengurus = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const savePengurus = async () => {
     if (!pengurusData) return;
 
     try {
@@ -778,16 +1061,20 @@ export default function AdminDashboardClient() {
       if (res.ok) {
         showToast('Susunan pengurus dan 9 koordinator wilayah berhasil disimpan.');
       } else {
-        showToast('Gagal menyimpan data pengurus.');
+        const data = await readJson(res);
+        reportContentError(res, data, 'Gagal menyimpan data pengurus.');
       }
     } catch {
-      showToast('Terjadi kesalahan jaringan.');
+      showToast('Terjadi kesalahan jaringan. Data pengurus belum tersimpan.', 'error');
     }
+  };
+  const handleSavePengurus = (e: React.FormEvent) => {
+    e.preventDefault();
+    void runExclusive('save-pengurus', savePengurus);
   };
 
   // Handler: Simpan Pengaturan Komunitas
-  const handleSaveSettings = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const saveSettings = async () => {
     if (!settingsData) return;
 
     try {
@@ -802,16 +1089,20 @@ export default function AdminDashboardClient() {
       if (res.ok) {
         showToast('Pengaturan informasi kontak & organisasi berhasil disimpan.');
       } else {
-        showToast('Gagal menyimpan pengaturan.');
+        const data = await readJson(res);
+        reportContentError(res, data, 'Gagal menyimpan pengaturan.');
       }
     } catch {
-      showToast('Terjadi kesalahan jaringan.');
+      showToast('Terjadi kesalahan jaringan. Pengaturan belum tersimpan.', 'error');
     }
+  };
+  const handleSaveSettings = (e: React.FormEvent) => {
+    e.preventDefault();
+    void runExclusive('save-settings', saveSettings);
   };
 
   // Handler: Simpan Konten Beranda
-  const handleSaveLanding = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const saveLanding = async () => {
     if (!landingData) return;
 
     try {
@@ -826,11 +1117,16 @@ export default function AdminDashboardClient() {
       if (res.ok) {
         showToast('Konten beranda berhasil disimpan dan langsung tampil di halaman utama.');
       } else {
-        showToast('Gagal menyimpan konten beranda.');
+        const data = await readJson(res);
+        reportContentError(res, data, 'Gagal menyimpan konten beranda.');
       }
     } catch {
-      showToast('Terjadi kesalahan jaringan.');
+      showToast('Terjadi kesalahan jaringan. Konten beranda belum tersimpan.', 'error');
     }
+  };
+  const handleSaveLanding = (e: React.FormEvent) => {
+    e.preventDefault();
+    void runExclusive('save-landing', saveLanding);
   };
 
   const patchLanding = (patch: Partial<LandingContent>) =>
@@ -866,17 +1162,28 @@ export default function AdminDashboardClient() {
     });
 
 
-  // Handler: Keluar Sesi Admin
-  const handleLogout = async () => {
-    await fetch('/api/auth', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'logout' }),
+  // Handler: Keluar Sesi Admin (hanya berpindah halaman bila server mengonfirmasi)
+  const handleLogout = () =>
+    runExclusive('logout', async () => {
+      try {
+        const res = await fetch('/api/auth', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'logout' }),
+        });
+        const data = await readJson(res);
+        if (!res.ok || data?.success === false) {
+          showToast(data?.error || 'Gagal keluar. Sesi Anda masih aktif, silakan coba lagi.', 'error');
+          return;
+        }
+        router.refresh();
+        router.replace('/masuk');
+      } catch {
+        showToast('Gagal keluar karena kendala jaringan. Sesi Anda masih aktif.', 'error');
+      }
     });
-    router.push('/masuk');
-  };
 
-  // Filter pendaftar
+  // Filter, urutkan, dan paginasi antrean pendaftar
   const filteredPendaftar = pendaftarList.filter((item) => {
     if (statusFilter !== 'semua' && item.status !== statusFilter) return false;
     if (wilayahFilter !== 'semua' && item.wilayah !== wilayahFilter) return false;
@@ -891,9 +1198,38 @@ export default function AdminDashboardClient() {
     }
     return true;
   });
+  const sortedPendaftar = [...filteredPendaftar].sort((a, b) => {
+    if (sortOrder === 'nama') return a.namaLengkap.localeCompare(b.namaLengkap, 'id');
+    const diff = (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0);
+    return sortOrder === 'terlama' ? diff : -diff;
+  });
+  const totalPages = Math.max(1, Math.ceil(sortedPendaftar.length / PENDAFTAR_PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const pagedPendaftar = sortedPendaftar.slice(
+    (currentPage - 1) * PENDAFTAR_PAGE_SIZE,
+    currentPage * PENDAFTAR_PAGE_SIZE
+  );
 
   const countMenunggu = pendaftarList.filter((p) => p.status === 'menunggu').length;
   const countDisetujui = pendaftarList.filter((p) => p.status === 'disetujui').length;
+  const countDitolak = pendaftarList.filter((p) => p.status === 'ditolak').length;
+  const activeAgendaCount = agendaList.filter((a) => isAgendaUpcoming(a.tanggalWIB, today)).length;
+  const activeLokerCount = lokerList.filter((l) => l.status === 'Aktif').length;
+  const pendaftarReady = pendaftarState === 'ready';
+  const contentReady = contentState === 'ready';
+
+  const openVerificationQueue = () => {
+    setActiveTab('pendaftar');
+    setStatusFilter('menunggu');
+    setSortOrder('terlama');
+    setPage(1);
+  };
+  const resetPendaftarFilters = () => {
+    setStatusFilter('semua');
+    setWilayahFilter('semua');
+    setSearchQuery('');
+    setPage(1);
+  };
 
   // Filter loker
   const filteredLokers = lokerList.filter((item) => {
@@ -953,8 +1289,14 @@ export default function AdminDashboardClient() {
                 <a href="/api/pendaftaran?format=csv" download className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-2.5 font-semibold text-slate-200 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">
                   <Download className="h-3.5 w-3.5" /> Unduh CSV
                 </a>
-                <button type="button" onClick={handleLogout} className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-2.5 font-semibold text-rose-200 transition-colors hover:bg-rose-400/15 hover:text-rose-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white cursor-pointer">
-                  <LogOut className="h-3.5 w-3.5" /> Keluar
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  disabled={isPending('logout')}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-2.5 font-semibold text-rose-200 transition-colors hover:bg-rose-400/15 hover:text-rose-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {isPending('logout') ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <LogOut className="h-3.5 w-3.5" />}
+                  {isPending('logout') ? 'Keluar...' : 'Keluar'}
                 </button>
               </div>
             </div>
@@ -968,8 +1310,8 @@ export default function AdminDashboardClient() {
                 <p className="mt-2.5 max-w-xl text-sm leading-[1.45] text-slate-300 sm:mt-3 sm:text-base sm:leading-6">
                   Pantau pekerjaan organisasi, tangani alumni baru, dan kelola layanan untuk seluruh jaringan Jabodetabek.
                 </p>
-                {isLoading && (
-                  <span className="mt-4 inline-flex items-center gap-2 text-xs font-medium text-slate-300">
+                {isRefreshing && (
+                  <span role="status" className="mt-4 inline-flex items-center gap-2 text-xs font-medium text-slate-300">
                     <Loader2 className="h-3.5 w-3.5 animate-spin text-[#FCD34D]" /> Memperbarui data...
                   </span>
                 )}
@@ -1025,487 +1367,514 @@ export default function AdminDashboardClient() {
                 <p className="mt-1 text-sm text-amber-800">Alumni menunggu verifikasi</p>
               </div>
               <span className="grid h-9 min-w-9 place-items-center rounded-full bg-amber-500 px-2 text-sm font-extrabold text-white">
-                {countMenunggu}
+                {pendaftarReady ? countMenunggu : '–'}
               </span>
             </div>
             <button
               type="button"
-              onClick={() => { setActiveTab('pendaftar'); setStatusFilter('menunggu'); }}
+              onClick={openVerificationQueue}
               className="mt-4 inline-flex min-h-[44px] items-center justify-center rounded-lg bg-[#0C2340] px-3 text-xs font-bold text-white transition-colors hover:bg-[#08182E] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C2340] cursor-pointer"
             >
               Tinjau pendaftar
             </button>
           </div>
 
-          <div
-            role="button"
-            tabIndex={0}
-            onClick={() => { setActiveTab('pendaftar'); setStatusFilter('semua'); }}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { setActiveTab('pendaftar'); setStatusFilter('semua'); } }}
-            className="min-h-[132px] rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 hover:border-[#0C2340]/30 hover:shadow-xs transition-all cursor-pointer flex flex-col justify-between"
+          <button
+            type="button"
+            onClick={() => { setActiveTab('pendaftar'); setStatusFilter('semua'); setPage(1); }}
+            className="min-h-[132px] text-left rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 hover:border-[#0C2340]/30 hover:shadow-xs transition-all cursor-pointer flex flex-col justify-between focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C2340]"
           >
-            <div>
-              <p className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1">
+            <span className="block">
+              <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1">
                 <Users className="w-3.5 h-3.5 text-sky-600" />
                 Anggota
-              </p>
-              <p className="mt-2 text-2xl font-extrabold text-[#0C2340]">{pendaftarList.length}</p>
-            </div>
-            <p className="mt-1 text-xs font-medium text-emerald-700">{countDisetujui} terverifikasi</p>
-          </div>
+              </span>
+              <span className="mt-2 block text-2xl font-extrabold text-[#0C2340]">{pendaftarReady ? pendaftarList.length : '–'}</span>
+            </span>
+            <span className="mt-1 block text-xs font-medium text-emerald-700">
+              {pendaftarReady ? `${countDisetujui} terverifikasi` : 'Data belum dimuat'}
+            </span>
+          </button>
 
-          <div
-            role="button"
-            tabIndex={0}
+          <button
+            type="button"
             onClick={() => setActiveTab('agenda')}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setActiveTab('agenda'); }}
-            className="min-h-[132px] rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 hover:border-[#0C2340]/30 hover:shadow-xs transition-all cursor-pointer flex flex-col justify-between"
+            className="min-h-[132px] text-left rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 hover:border-[#0C2340]/30 hover:shadow-xs transition-all cursor-pointer flex flex-col justify-between focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C2340]"
           >
-            <div>
-              <p className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1">
+            <span className="block">
+              <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1">
                 <Calendar className="w-3.5 h-3.5 text-amber-600" />
                 Kopdar aktif
-              </p>
-              <p className="mt-2 text-2xl font-extrabold text-[#0C2340]">{agendaList.length}</p>
-            </div>
-            <p className="mt-1 text-xs text-slate-500">agenda wilayah</p>
-          </div>
+              </span>
+              <span className="mt-2 block text-2xl font-extrabold text-[#0C2340]">{contentReady ? activeAgendaCount : '–'}</span>
+            </span>
+            <span className="mt-1 block text-xs text-slate-500">
+              {contentReady ? `mendatang, dari ${agendaList.length} agenda` : 'Data belum dimuat'}
+            </span>
+          </button>
 
-          <div
-            role="button"
-            tabIndex={0}
+          <button
+            type="button"
             onClick={() => setActiveTab('loker')}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setActiveTab('loker'); }}
-            className="min-h-[132px] rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 hover:border-[#0C2340]/30 hover:shadow-xs transition-all cursor-pointer flex flex-col justify-between"
+            className="min-h-[132px] text-left rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 hover:border-[#0C2340]/30 hover:shadow-xs transition-all cursor-pointer flex flex-col justify-between focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C2340]"
           >
-            <div>
-              <p className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1">
+            <span className="block">
+              <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1">
                 <Briefcase className="w-3.5 h-3.5 text-emerald-600" />
                 Lowongan aktif
-              </p>
-              <p className="mt-2 text-2xl font-extrabold text-emerald-700">{lokerList.length}</p>
-            </div>
-            <p className="mt-1 text-xs text-slate-500">peluang terbuka</p>
-          </div>
+              </span>
+              <span className="mt-2 block text-2xl font-extrabold text-emerald-700">{contentReady ? activeLokerCount : '–'}</span>
+            </span>
+            <span className="mt-1 block text-xs text-slate-500">
+              {contentReady ? `terbuka, dari ${lokerList.length} lowongan` : 'Data belum dimuat'}
+            </span>
+          </button>
 
-          <div
-            role="button"
-            tabIndex={0}
+          <button
+            type="button"
             onClick={() => setActiveTab('pengurus')}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setActiveTab('pengurus'); }}
-            className="min-h-[132px] rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 hover:border-[#0C2340]/30 hover:shadow-xs transition-all cursor-pointer flex flex-col justify-between"
+            className="min-h-[132px] text-left rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 hover:border-[#0C2340]/30 hover:shadow-xs transition-all cursor-pointer flex flex-col justify-between focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C2340]"
           >
-            <div>
-              <p className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1">
+            <span className="block">
+              <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1">
                 <MapPin className="w-3.5 h-3.5 text-indigo-600" />
                 Cakupan
-              </p>
-              <p className="mt-2 text-2xl font-extrabold text-[#0C2340]">{WILAYAH_JABODETABEK.length}</p>
-            </div>
-            <p className="mt-1 text-xs text-slate-500">kota &amp; kabupaten</p>
-          </div>
+              </span>
+              <span className="mt-2 block text-2xl font-extrabold text-[#0C2340]">{WILAYAH_JABODETABEK.length}</span>
+            </span>
+            <span className="mt-1 block text-xs text-slate-500">kota &amp; kabupaten</span>
+          </button>
         </section>
 
-        {/* Toast Notifikasi */}
-        {toastMsg && (
+
+        {/* Tab Navigasi Pengelolaan: dikelompokkan, dapat dioperasikan dengan keyboard (panah, Home, End) */}
+        <AdminTabs
+          label="Modul pengelolaan organisasi"
+          active={activeTab}
+          onChange={setActiveTab}
+          tabs={[
+            {
+              id: 'pendaftar',
+              group: 'Keanggotaan',
+              label: 'Pendaftaran & Anggota',
+              icon: <Users className="w-4 h-4" />,
+              badge: pendaftarReady ? (
+                <span className="px-2 py-0.5 rounded-full text-xs bg-slate-100 text-[#0C2340]">{pendaftarList.length}</span>
+              ) : undefined,
+            },
+            {
+              id: 'agenda',
+              group: 'Kegiatan & Konten',
+              label: 'Jadwal Kopdar & Agenda',
+              icon: <Calendar className="w-4 h-4" />,
+              badge: contentReady ? (
+                <span className="px-2 py-0.5 rounded-full text-xs bg-slate-100 text-[#0C2340]">{agendaList.length}</span>
+              ) : undefined,
+            },
+            {
+              id: 'loker',
+              group: 'Kegiatan & Konten',
+              label: 'Info Lowongan Kerja',
+              icon: <Briefcase className="w-4 h-4" />,
+              badge: contentReady ? (
+                <span className="px-2 py-0.5 rounded-full text-xs bg-emerald-100 text-emerald-800 font-bold">{lokerList.length}</span>
+              ) : undefined,
+            },
+            {
+              id: 'berita',
+              group: 'Kegiatan & Konten',
+              label: 'Dokumentasi & Berita',
+              icon: <Camera className="w-4 h-4" />,
+              badge: contentReady ? (
+                <span className="px-2 py-0.5 rounded-full text-xs bg-amber-100 text-amber-900 font-bold">{beritaList.length}</span>
+              ) : undefined,
+            },
+            {
+              id: 'landing',
+              group: 'Kegiatan & Konten',
+              label: 'Konten Beranda',
+              icon: <LayoutTemplate className="w-4 h-4" />,
+            },
+            {
+              id: 'pengurus',
+              group: 'Organisasi',
+              label: 'Pengurus & 9 Korwil',
+              icon: <ShieldCheck className="w-4 h-4" />,
+            },
+            {
+              id: 'settings',
+              group: 'Organisasi',
+              label: 'Kontak & Komunitas',
+              icon: <Settings className="w-4 h-4" />,
+            },
+          ]}
+        />
+
+        {contentConflict && (
           <div
-            role="status"
-            className="bg-emerald-50 border border-emerald-300 rounded-xl px-4 py-3 text-sm text-emerald-950 flex items-center justify-between gap-4 shadow-sm"
+            role="group"
+            aria-label="Konflik perubahan konten"
+            className="flex flex-col gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 sm:flex-row sm:items-center sm:justify-between"
           >
-            <div className="flex items-center gap-2.5">
-              <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0" />
-              <span className="font-medium">{toastMsg}</span>
-            </div>
+            <p className="font-medium">
+              Konten diubah pengurus lain. Muat ulang konten terbaru sebelum menyimpan lagi; perubahan yang belum tersimpan di formulir akan hilang.
+            </p>
             <button
               type="button"
-              onClick={() => setToastMsg(null)}
-              className="text-xs text-emerald-800 hover:text-emerald-950 font-bold px-2 py-1 cursor-pointer"
+              onClick={reloadContent}
+              disabled={isPending('reload-content')}
+              className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-lg bg-[#0C2340] px-4 py-2 text-xs font-bold text-white hover:bg-[#08182E] cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm"
             >
-              Tutup
+              {isPending('reload-content') && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+              {isPending('reload-content') ? 'Memuat ulang...' : 'Muat ulang konten'}
             </button>
           </div>
         )}
-
-        {/* Tab Navigasi Pengelolaan dengan Navigasi Geser (Smooth Scroll Chevrons) */}
-        <div className="relative">
-          {canScrollLeft && (
-            <button
-              type="button"
-              onClick={() => scrollTabs('left')}
-              aria-label="Geser tab ke kiri"
-              className="absolute left-1 top-1/2 -translate-y-1/2 z-10 h-8 w-8 rounded-full bg-white/95 border border-slate-200 shadow-md flex items-center justify-center text-slate-700 hover:text-[#0C2340] hover:bg-white transition-all cursor-pointer"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-          )}
-
-          <div
-            ref={tabScrollRef}
-            onScroll={checkTabScroll}
-            role="tablist"
-            aria-label="Modul pengelolaan organisasi"
-            className="rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xs flex overflow-x-auto gap-1.5 scroll-smooth no-scrollbar"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'pendaftar'}
-              aria-controls="admin-panel-pendaftar"
-              onClick={() => setActiveTab('pendaftar')}
-              className={`min-h-[46px] px-4 py-2.5 text-sm sm:text-base font-semibold border-b-2 transition-colors whitespace-nowrap cursor-pointer flex items-center gap-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C2340] ${
-                activeTab === 'pendaftar'
-                  ? 'border-[#0C2340] bg-[#0C2340] text-white rounded-xl'
-                  : 'border-transparent text-[#475569] hover:text-[#0C2340] hover:bg-slate-50 rounded-xl'
-              }`}
-            >
-              <Users className="w-4 h-4" />
-              <span>Pendaftaran &amp; Anggota</span>
-              <span className="px-2 py-0.5 rounded-full text-xs bg-slate-100 text-[#0C2340]">
-                {pendaftarList.length}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'agenda'}
-              aria-controls="admin-panel-agenda"
-              onClick={() => setActiveTab('agenda')}
-              className={`min-h-[46px] px-4 py-2.5 text-sm sm:text-base font-semibold border-b-2 transition-colors whitespace-nowrap cursor-pointer flex items-center gap-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C2340] ${
-                activeTab === 'agenda'
-                  ? 'border-[#0C2340] bg-[#0C2340] text-white rounded-xl'
-                  : 'border-transparent text-[#475569] hover:text-[#0C2340] hover:bg-slate-50 rounded-xl'
-              }`}
-            >
-              <Calendar className="w-4 h-4" />
-              <span>Jadwal Kopdar &amp; Agenda</span>
-              <span className="px-2 py-0.5 rounded-full text-xs bg-slate-100 text-[#0C2340]">
-                {agendaList.length}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'loker'}
-              aria-controls="admin-panel-loker"
-              onClick={() => setActiveTab('loker')}
-              className={`min-h-[46px] px-4 py-2.5 text-sm sm:text-base font-semibold border-b-2 transition-colors whitespace-nowrap cursor-pointer flex items-center gap-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C2340] ${
-                activeTab === 'loker'
-                  ? 'border-[#0C2340] bg-[#0C2340] text-white rounded-xl'
-                  : 'border-transparent text-[#475569] hover:text-[#0C2340] hover:bg-slate-50 rounded-xl'
-              }`}
-            >
-              <Briefcase className="w-4 h-4" />
-              <span>Info Lowongan Kerja</span>
-              <span className="px-2 py-0.5 rounded-full text-xs bg-emerald-100 text-emerald-800 font-bold">
-                {lokerList.length}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'berita'}
-              aria-controls="admin-panel-berita"
-              onClick={() => setActiveTab('berita')}
-              className={`min-h-[46px] px-4 py-2.5 text-sm sm:text-base font-semibold border-b-2 transition-colors whitespace-nowrap cursor-pointer flex items-center gap-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C2340] ${
-                activeTab === 'berita'
-                  ? 'border-[#0C2340] bg-[#0C2340] text-white rounded-xl'
-                  : 'border-transparent text-[#475569] hover:text-[#0C2340] hover:bg-slate-50 rounded-xl'
-              }`}
-            >
-              <Camera className="w-4 h-4" />
-              <span>Dokumentasi &amp; Berita</span>
-              <span className="px-2 py-0.5 rounded-full text-xs bg-amber-100 text-amber-900 font-bold">
-                {beritaList.length}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'pengurus'}
-              aria-controls="admin-panel-pengurus"
-              onClick={() => setActiveTab('pengurus')}
-              className={`min-h-[46px] px-4 py-2.5 text-sm sm:text-base font-semibold border-b-2 transition-colors whitespace-nowrap cursor-pointer flex items-center gap-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C2340] ${
-                activeTab === 'pengurus'
-                  ? 'border-[#0C2340] bg-[#0C2340] text-white rounded-xl'
-                  : 'border-transparent text-[#475569] hover:text-[#0C2340] hover:bg-slate-50 rounded-xl'
-              }`}
-            >
-              <ShieldCheck className="w-4 h-4" />
-              <span>Pengurus &amp; 9 Korwil</span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'landing'}
-              aria-controls="admin-panel-landing"
-              onClick={() => setActiveTab('landing')}
-              className={`min-h-[46px] px-4 py-2.5 text-sm sm:text-base font-semibold border-b-2 transition-colors whitespace-nowrap cursor-pointer flex items-center gap-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C2340] ${
-                activeTab === 'landing'
-                  ? 'border-[#0C2340] bg-[#0C2340] text-white rounded-xl'
-                  : 'border-transparent text-[#475569] hover:text-[#0C2340] hover:bg-slate-50 rounded-xl'
-              }`}
-            >
-              <LayoutTemplate className="w-4 h-4" />
-              <span>Konten Beranda</span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'settings'}
-              aria-controls="admin-panel-settings"
-              onClick={() => setActiveTab('settings')}
-              className={`min-h-[46px] px-4 py-2.5 text-sm sm:text-base font-semibold border-b-2 transition-colors whitespace-nowrap cursor-pointer flex items-center gap-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0C2340] ${
-                activeTab === 'settings'
-                  ? 'border-[#0C2340] bg-[#0C2340] text-white rounded-xl'
-                  : 'border-transparent text-[#475569] hover:text-[#0C2340] hover:bg-slate-50 rounded-xl'
-              }`}
-            >
-              <Settings className="w-4 h-4" />
-              <span>Kontak &amp; Komunitas</span>
-            </button>
-          </div>
-
-          {canScrollRight && (
-            <button
-              type="button"
-              onClick={() => scrollTabs('right')}
-              aria-label="Geser tab ke kanan"
-              className="absolute right-1 top-1/2 -translate-y-1/2 z-10 h-8 w-8 rounded-full bg-white/95 border border-slate-200 shadow-md flex items-center justify-center text-slate-700 hover:text-[#0C2340] hover:bg-white transition-all cursor-pointer"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          )}
-        </div>
 
         {/* ========================================================================= */}
         {/* TAB 1: PENDAFTARAN & ANGGOTA                                              */}
         {/* ========================================================================= */}
         {activeTab === 'pendaftar' && (
-          <section id="admin-panel-pendaftar" role="tabpanel" aria-label="Pendaftaran dan anggota" className="space-y-6">
-            {/* Header Modul & Filter */}
-            <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div>
-                  <h2 className="text-lg sm:text-xl font-bold text-[#0C2340] flex items-center gap-2">
-                    <Users className="w-5 h-5 text-sky-600" />
-                    <span>Data Pendaftar &amp; Keanggotaan Alumni</span>
-                  </h2>
-                  <p className="text-xs sm:text-sm text-slate-600 mt-1">
-                    Verifikasi pendaftar baru, perbarui status keanggotaan, dan kirim notifikasi aktivasi via WhatsApp.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setManualAlumniOpen(true)}
-                  className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[#0C2340] hover:bg-[#08182E] text-white px-4 py-2 text-xs sm:text-sm font-bold shadow-xs transition-colors cursor-pointer self-start sm:self-auto"
-                >
-                  <UserPlus className="w-4 h-4 text-amber-300" />
-                  <span>+ Tambah Alumni Manual</span>
-                </button>
-              </div>
-
-              {/* Filter Bar & Search */}
-              <div className="flex flex-col sm:flex-row gap-3 pt-3 border-t border-slate-100 items-stretch sm:items-center">
-                <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    placeholder="Cari nama alumni, prodi, angkatan, atau pekerjaan..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-full min-h-[42px] pl-10 pr-9 py-2 text-sm rounded-xl bg-white border border-slate-300 text-slate-900 focus:border-[#0C2340] focus:ring-2 focus:ring-[#0C2340]/15 focus:outline-hidden"
-                  />
-                  {searchQuery && (
+          <section id="admin-panel-pendaftar" role="tabpanel" aria-labelledby="admin-tab-pendaftar" className="space-y-6">
+            {pendaftarState === 'loading' && <DataLoading label="Memuat data pendaftar..." />}
+            {pendaftarState === 'error' && (
+              <DataError
+                title="Data pendaftar gagal dimuat"
+                message={pendaftarError ?? NETWORK_LOAD_MESSAGE}
+                onRetry={retryPendaftar}
+              />
+            )}
+            {pendaftarReady && (
+              <>
+                {/* Header Modul & Filter */}
+                <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div>
+                      <h2 className="text-lg sm:text-xl font-bold text-[#0C2340] flex items-center gap-2">
+                        <Users className="w-5 h-5 text-sky-600" />
+                        <span>Data Pendaftar &amp; Keanggotaan Alumni</span>
+                      </h2>
+                      <p className="text-xs sm:text-sm text-slate-600 mt-1">
+                        {MANUAL_WHATSAPP_AUTH
+                          ? 'Verifikasi pendaftar baru, perbarui status keanggotaan, dan buat tautan masuk sekali pakai untuk dikirim manual lewat WhatsApp.'
+                          : 'Verifikasi pendaftar baru, perbarui status keanggotaan, kirim undangan email, dan kirim notifikasi aktivasi via WhatsApp.'}
+                      </p>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => setSearchQuery('')}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-600 rounded-full cursor-pointer"
-                      aria-label="Bersihkan pencarian"
+                      onClick={() => setManualAlumniOpen(true)}
+                      className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[#0C2340] hover:bg-[#08182E] text-white px-4 py-2 text-xs sm:text-sm font-bold shadow-xs transition-colors cursor-pointer self-start sm:self-auto"
                     >
-                      <X className="w-4 h-4" />
+                      <UserPlus className="w-4 h-4 text-amber-300" />
+                      <span>+ Tambah Alumni Manual</span>
                     </button>
-                  )}
-                </div>
+                  </div>
 
-                <div className="grid grid-cols-2 w-full gap-2 md:flex md:w-auto md:items-center md:gap-2.5">
-                  <select
-                    value={statusFilter}
-                    onChange={(e) => setStatusFilter(e.target.value as 'semua' | 'menunggu' | 'disetujui' | 'ditolak')}
-                    className="w-full min-w-0 min-h-[42px] px-3 py-2 text-xs sm:text-sm rounded-xl bg-white border border-slate-300 text-slate-900 focus:border-[#0C2340] focus:ring-2 focus:ring-[#0C2340]/15 focus:outline-hidden cursor-pointer font-medium"
-                  >
-                    <option value="semua">Semua Status ({pendaftarList.length})</option>
-                    <option value="menunggu">Menunggu Verifikasi ({countMenunggu})</option>
-                    <option value="disetujui">Disetujui ({countDisetujui})</option>
-                    <option value="ditolak">Ditolak / Review Ulang</option>
-                  </select>
-
-                  <select
-                    value={wilayahFilter}
-                    onChange={(e) => setWilayahFilter(e.target.value)}
-                    className="w-full min-w-0 min-h-[42px] px-3 py-2 text-xs sm:text-sm rounded-xl bg-white border border-slate-300 text-slate-900 focus:border-[#0C2340] focus:ring-2 focus:ring-[#0C2340]/15 focus:outline-hidden cursor-pointer font-medium"
-                  >
-                    <option value="semua">Semua Wilayah</option>
-                    {WILAYAH_JABODETABEK.map((w) => (
-                      <option key={w.id} value={w.nama}>
-                        {w.nama}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="text-xs text-slate-500 font-medium">
-                Menampilkan <strong className="text-[#0C2340]">{filteredPendaftar.length}</strong> alumni
-                {statusFilter !== 'semua' ? ` dengan status ${statusFilter}` : ''}
-                {wilayahFilter !== 'semua' ? ` di wilayah ${wilayahFilter}` : ''}
-              </div>
-            </div>
-
-            {/* Daftar Pendaftar */}
-            {filteredPendaftar.length === 0 ? (
-              <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-10 text-center space-y-3">
-                <Users className="w-9 h-9 sm:w-10 sm:h-10 text-[#475569]/60 mx-auto" />
-                <h3 className="text-base sm:text-lg font-bold text-[#0C2340]">Tidak Ada Data Pendaftar</h3>
-                <p className="text-sm leading-5 text-[#475569] max-w-md mx-auto">
-                  Belum ada alumni yang cocok dengan filter yang dipilih. Anda dapat menambahkan alumni secara manual melalui tombol di bawah.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setManualAlumniOpen(true)}
-                  className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-lg bg-[#0C2340] text-white text-sm font-semibold hover:bg-[#08182E] transition-colors cursor-pointer"
-                >
-                  <UserPlus className="w-4 h-4" />
-                  Tambah Alumni Pertama
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {filteredPendaftar.map((item) => (
-                  <div
-                    key={item.id}
-                    className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 shadow-xs hover:border-[#0C2340]/30 transition-all flex flex-col lg:flex-row lg:items-center justify-between gap-4"
-                  >
-                    <div className="space-y-2 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-base sm:text-lg font-bold text-[#0C2340]">
-                          {item.namaLengkap}
-                        </span>
-                        <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-[#0C2340]">
-                          {item.prodi} &apos;{String(item.angkatan).slice(2)}
-                        </span>
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
-                            item.status === 'disetujui'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : item.status === 'menunggu'
-                              ? 'bg-amber-100 text-[#92400E]'
-                              : 'bg-red-100 text-red-800'
-                          }`}
+                  {/* Filter Bar & Search */}
+                  <div className="flex flex-col lg:flex-row gap-3 pt-3 border-t border-slate-100 items-stretch lg:items-center">
+                    <div className="relative flex-1">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        aria-label="Cari pendaftar"
+                        placeholder="Cari nama alumni, prodi, angkatan, atau pekerjaan..."
+                        value={searchQuery}
+                        onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
+                        className="w-full min-h-[42px] pl-10 pr-9 py-2 text-sm rounded-xl bg-white border border-slate-300 text-slate-900 focus:border-[#0C2340] focus:ring-2 focus:ring-[#0C2340]/15 focus:outline-hidden"
+                      />
+                      {searchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => { setSearchQuery(''); setPage(1); }}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-600 rounded-full cursor-pointer"
+                          aria-label="Bersihkan pencarian"
                         >
-                          {item.status === 'disetujui'
-                            ? 'Terverifikasi'
-                            : item.status === 'menunggu'
-                            ? 'Menunggu'
-                            : 'Pemeriksaan Ulang'}
-                        </span>
-                        {item.siapMentoring && (
-                          <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-blue-100 text-blue-800">
-                            Mentor
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm text-[#475569]">
-                        <span className="inline-flex items-center gap-1 font-medium text-[#0C2340]">
-                          <MapPin className="w-3.5 h-3.5 text-[#92400E]" />
-                          {item.wilayah}
-                        </span>
-                        {item.pekerjaan && (
-                          <span className="inline-flex items-center gap-1">
-                            <Briefcase className="w-3.5 h-3.5 text-[#475569]" />
-                            {item.pekerjaan} {item.perusahaan ? `di ${item.perusahaan}` : ''}
-                          </span>
-                        )}
-                        <a
-                          href={`https://wa.me/${item.whatsapp.replace(/\D/g, '')}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-emerald-700 hover:text-emerald-900 font-semibold"
-                        >
-                          <Phone className="w-3.5 h-3.5" />
-                          {item.whatsapp}
-                        </a>
-                        {item.email && (
-                          <span className="inline-flex items-center gap-1">
-                            <Mail className="w-3.5 h-3.5" />
-                            {item.email}
-                          </span>
-                        )}
-                      </div>
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
 
-                    {/* Aksi Verifikasi */}
-                    <div className="flex items-center gap-2 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-200">
-                      {item.status === 'disetujui' && (
-                        <a
-                          href={`https://wa.me/${item.whatsapp.replace(/\D/g, '')}?text=${encodeURIComponent(
-                            `Assalamu'alaikum Wr. Wb. / Salam hangat Mas/Mbak ${item.namaLengkap},\n\nPendaftaran keanggotaan IKA UMS Anda telah diverifikasi & DISETUJUI oleh pengurus! 🎉\n\nSilakan masuk ke portal Ruang Anggota di:\n${typeof window !== 'undefined' ? window.location.origin : ''}/masuk\n\n(Cukup masukkan nomor WhatsApp Anda: ${item.whatsapp} pada tab WhatsApp).\n\nSelamat bergabung di jejaring alumni UMS Jabodetabek! Salam hangat, Pengurus IKA UMS.`
-                          )}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold transition-colors flex items-center gap-1.5 shadow-2xs"
-                          title="Kirim notifikasi penerimaan ke WhatsApp alumni"
-                        >
-                          <MessageCircle className="w-3.5 h-3.5 text-emerald-100" />
-                          <span>Kirim Info WA</span>
-                        </a>
-                      )}
-                      {item.status !== 'disetujui' && (
-                        <button
-                          type="button"
-                          onClick={() => handleUpdateStatus(item.id, 'disetujui')}
-                          className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer flex items-center gap-1.5"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Setujui
-                        </button>
-                      )}
-                      {item.status !== 'ditolak' && (
-                        <button
-                          type="button"
-                          onClick={() => handleUpdateStatus(item.id, 'ditolak')}
-                          className="min-h-[40px] px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-[#0C2340] text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
-                        >
-                          Review Ulang
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => handleDeletePendaftar(item.id, item.namaLengkap)}
-                        className="min-h-[40px] w-10 inline-flex items-center justify-center rounded-lg text-red-700 hover:bg-red-50 transition-colors cursor-pointer"
-                        aria-label={`Hapus data ${item.namaLengkap}`}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 w-full gap-2 lg:flex lg:w-auto lg:items-center lg:gap-2.5">
+                      <select
+                        aria-label="Filter status"
+                        value={statusFilter}
+                        onChange={(e) => { setStatusFilter(e.target.value as StatusFilter); setPage(1); }}
+                        className="w-full min-w-0 min-h-[42px] px-3 py-2 text-xs sm:text-sm rounded-xl bg-white border border-slate-300 text-slate-900 focus:border-[#0C2340] focus:ring-2 focus:ring-[#0C2340]/15 focus:outline-hidden cursor-pointer font-medium"
                       >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                        <option value="semua">Semua Status ({pendaftarList.length})</option>
+                        <option value="menunggu">Menunggu Verifikasi ({countMenunggu})</option>
+                        <option value="disetujui">Disetujui ({countDisetujui})</option>
+                        <option value="ditolak">Ditolak / Review Ulang ({countDitolak})</option>
+                      </select>
+
+                      <select
+                        aria-label="Filter wilayah"
+                        value={wilayahFilter}
+                        onChange={(e) => { setWilayahFilter(e.target.value); setPage(1); }}
+                        className="w-full min-w-0 min-h-[42px] px-3 py-2 text-xs sm:text-sm rounded-xl bg-white border border-slate-300 text-slate-900 focus:border-[#0C2340] focus:ring-2 focus:ring-[#0C2340]/15 focus:outline-hidden cursor-pointer font-medium"
+                      >
+                        <option value="semua">Semua Wilayah</option>
+                        {WILAYAH_JABODETABEK.map((w) => (
+                          <option key={w.id} value={w.nama}>
+                            {w.nama}
+                          </option>
+                        ))}
+                      </select>
+
+                      <select
+                        aria-label="Urutkan pendaftar"
+                        value={sortOrder}
+                        onChange={(e) => { setSortOrder(e.target.value as PendaftarSort); setPage(1); }}
+                        className="w-full min-w-0 min-h-[42px] px-3 py-2 text-xs sm:text-sm rounded-xl bg-white border border-slate-300 text-slate-900 focus:border-[#0C2340] focus:ring-2 focus:ring-[#0C2340]/15 focus:outline-hidden cursor-pointer font-medium"
+                      >
+                        <option value="terbaru">Urutkan: Terbaru mendaftar</option>
+                        <option value="terlama">Urutkan: Terlama mendaftar</option>
+                        <option value="nama">Urutkan: Nama A–Z</option>
+                      </select>
                     </div>
                   </div>
-                ))}
-              </div>
+
+                  <div className="text-xs text-slate-500 font-medium" aria-live="polite">
+                    Menampilkan <strong className="text-[#0C2340]">{filteredPendaftar.length}</strong> dari {pendaftarList.length} alumni
+                    {statusFilter !== 'semua' ? ` dengan status ${statusFilter}` : ''}
+                    {wilayahFilter !== 'semua' ? ` di wilayah ${wilayahFilter}` : ''}
+                  </div>
+                </div>
+
+                {/* Daftar Pendaftar */}
+                {pendaftarList.length === 0 ? (
+                  <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-10 text-center space-y-3">
+                    <Users className="w-9 h-9 sm:w-10 sm:h-10 text-[#475569]/60 mx-auto" />
+                    <h3 className="text-base sm:text-lg font-bold text-[#0C2340]">Belum Ada Pendaftar</h3>
+                    <p className="text-sm leading-5 text-[#475569] max-w-md mx-auto">
+                      Data berhasil dimuat, namun belum ada alumni yang terdaftar. Anda dapat menambahkan alumni secara manual.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setManualAlumniOpen(true)}
+                      className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-lg bg-[#0C2340] text-white text-sm font-semibold hover:bg-[#08182E] transition-colors cursor-pointer"
+                    >
+                      <UserPlus className="w-4 h-4" />
+                      Tambah Alumni Pertama
+                    </button>
+                  </div>
+                ) : filteredPendaftar.length === 0 ? (
+                  <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-10 text-center space-y-3">
+                    <Search className="w-9 h-9 sm:w-10 sm:h-10 text-[#475569]/60 mx-auto" />
+                    <h3 className="text-base sm:text-lg font-bold text-[#0C2340]">Tidak Ada Pendaftar yang Cocok</h3>
+                    <p className="text-sm leading-5 text-[#475569] max-w-md mx-auto">
+                      Tidak ada alumni yang cocok dengan pencarian atau filter yang dipilih.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={resetPendaftarFilters}
+                      className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-lg border border-slate-300 bg-white text-[#0C2340] text-sm font-semibold hover:bg-slate-100 transition-colors cursor-pointer"
+                    >
+                      Reset filter
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {pagedPendaftar.map((item) => {
+                      const rowPending = isPending(`pendaftar:${item.id}`);
+                      const registeredAt = formatRegistrationDate(item.createdAt);
+                      return (
+                        <div
+                          key={item.id}
+                          className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 shadow-xs hover:border-[#0C2340]/30 transition-all flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                        >
+                          <div className="space-y-2 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-base sm:text-lg font-bold text-[#0C2340]">
+                                {item.namaLengkap}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-[#0C2340]">
+                                {item.prodi} &apos;{String(item.angkatan).slice(2)}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
+                                  item.status === 'disetujui'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : item.status === 'menunggu'
+                                    ? 'bg-amber-100 text-[#92400E]'
+                                    : 'bg-red-100 text-red-800'
+                                }`}
+                              >
+                                {item.status === 'disetujui'
+                                  ? 'Terverifikasi'
+                                  : item.status === 'menunggu'
+                                  ? 'Menunggu'
+                                  : 'Pemeriksaan Ulang'}
+                              </span>
+                              {item.status === 'disetujui' && !MANUAL_WHATSAPP_AUTH && (
+                                <InvitationStatus status={item.inviteStatus} hasEmail={Boolean(item.email)} />
+                              )}
+                              {item.siapMentoring && (
+                                <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-blue-100 text-blue-800">
+                                  Mentor
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm text-[#475569]">
+                              <span className="inline-flex items-center gap-1 font-medium text-[#0C2340]">
+                                <MapPin className="w-3.5 h-3.5 text-[#92400E]" />
+                                {item.wilayah}
+                              </span>
+                              {item.pekerjaan && (
+                                <span className="inline-flex items-center gap-1">
+                                  <Briefcase className="w-3.5 h-3.5 text-[#475569]" />
+                                  {item.pekerjaan} {item.perusahaan ? `di ${item.perusahaan}` : ''}
+                                </span>
+                              )}
+                              <a
+                                href={`https://wa.me/${item.whatsapp.replace(/\D/g, '')}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-emerald-700 hover:text-emerald-900 font-semibold"
+                              >
+                                <Phone className="w-3.5 h-3.5" />
+                                {item.whatsapp}
+                              </a>
+                              {item.email && (
+                                <span className="inline-flex items-center gap-1">
+                                  <Mail className="w-3.5 h-3.5" />
+                                  {item.email}
+                                </span>
+                              )}
+                              {registeredAt && (
+                                <span className="inline-flex items-center gap-1">
+                                  <Clock className="w-3.5 h-3.5" />
+                                  Mendaftar <time dateTime={item.createdAt}>{registeredAt}</time>
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Aksi: verifikasi dipisahkan dari aksi destruktif */}
+                          <div className="flex flex-col gap-3 shrink-0 pt-3 lg:pt-0 border-t lg:border-t-0 border-slate-200 lg:flex-row lg:items-center">
+                            <div className="flex flex-wrap items-center gap-2" role="group" aria-label={`Verifikasi ${item.namaLengkap}`}>
+                              {rowPending && (
+                                <span role="status" className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600">
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> Memproses...
+                                </span>
+                              )}
+                              {!MANUAL_WHATSAPP_AUTH && (
+                                <button
+                                  type="button"
+                                  onClick={() => openEmailDialog(item)}
+                                  disabled={rowPending}
+                                  aria-label={`Atur email login ${item.namaLengkap}`}
+                                  className="min-h-[40px] px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-[#0C2340] text-xs sm:text-sm font-semibold transition-colors cursor-pointer flex items-center gap-1.5 disabled:cursor-not-allowed disabled:opacity-60"
+                                >
+                                  <Mail className="w-3.5 h-3.5" />
+                                  Atur email login
+                                </button>
+                              )}
+                              {MANUAL_WHATSAPP_AUTH && item.status === 'disetujui' && (
+                                <button
+                                  type="button"
+                                  onClick={() => setManualLinkTarget({ id: item.id, nama: item.namaLengkap })}
+                                  disabled={rowPending}
+                                  aria-label={`Buat tautan masuk ${item.namaLengkap}`}
+                                  className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer flex items-center gap-1.5 shadow-2xs disabled:cursor-not-allowed disabled:opacity-60"
+                                >
+                                  <MessageCircle className="w-3.5 h-3.5 text-emerald-100" />
+                                  Buat tautan masuk
+                                </button>
+                              )}
+                              {item.status === 'disetujui' && !MANUAL_WHATSAPP_AUTH && (
+                                <a
+                                  href={`https://wa.me/${item.whatsapp.replace(/\D/g, '')}?text=${encodeURIComponent(
+                                    `Assalamu'alaikum Wr. Wb. / Salam hangat Mas/Mbak ${item.namaLengkap},\n\nPendaftaran keanggotaan IKA UMS Anda telah diverifikasi & DISETUJUI oleh pengurus! 🎉\n\nSilakan masuk ke portal Ruang Anggota di:\n${typeof window !== 'undefined' ? window.location.origin : ''}/masuk\n\n(Masuk menggunakan alamat email Anda${item.email ? `: ${item.email}` : ''}. Cek email undangan dari pengurus untuk mengatur akses akun).\n\nSelamat bergabung di jejaring alumni UMS Jabodetabek! Salam hangat, Pengurus IKA UMS.`
+                                  )}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold transition-colors flex items-center gap-1.5 shadow-2xs"
+                                  title="Kirim notifikasi penerimaan ke WhatsApp alumni"
+                                >
+                                  <MessageCircle className="w-3.5 h-3.5 text-emerald-100" />
+                                  <span>Kirim Info WA</span>
+                                </a>
+                              )}
+                              {item.status === 'disetujui' && item.email && !MANUAL_WHATSAPP_AUTH && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleResendInvitation(item.id)}
+                                  disabled={rowPending}
+                                  className="min-h-[40px] px-3.5 py-1.5 rounded-lg border border-[#0C2340]/40 bg-white hover:bg-slate-100 text-[#0C2340] text-xs sm:text-sm font-semibold transition-colors cursor-pointer flex items-center gap-1.5 disabled:cursor-not-allowed disabled:opacity-60"
+                                >
+                                  <Mail className="w-3.5 h-3.5" />
+                                  {item.inviteStatus === 'sent' ? 'Kirim Ulang Undangan' : 'Kirim Undangan Email'}
+                                </button>
+                              )}
+                              {item.status !== 'disetujui' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateStatus(item.id, 'disetujui')}
+                                  disabled={rowPending}
+                                  className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer flex items-center gap-1.5 disabled:cursor-not-allowed disabled:opacity-60"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  Setujui
+                                </button>
+                              )}
+                              {item.status !== 'ditolak' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateStatus(item.id, 'ditolak')}
+                                  disabled={rowPending}
+                                  className="min-h-[40px] px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-[#0C2340] text-xs sm:text-sm font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
+                                >
+                                  Review Ulang
+                                </button>
+                              )}
+                            </div>
+                            <div className="lg:border-l lg:border-slate-200 lg:pl-3">
+                              <button
+                                type="button"
+                                onClick={() => requestDeletePendaftar(item.id, item.namaLengkap)}
+                                disabled={rowPending}
+                                className="min-h-[40px] px-3 inline-flex items-center justify-center gap-1.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 text-xs sm:text-sm font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
+                                aria-label={`Hapus data ${item.namaLengkap}`}
+                              >
+                                <Trash2 className="w-4 h-4" />
+                                <span>Hapus</span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <AdminPagination
+                  label="Paginasi antrean pendaftar"
+                  page={currentPage}
+                  pageSize={PENDAFTAR_PAGE_SIZE}
+                  total={sortedPendaftar.length}
+                  onPageChange={setPage}
+                />
+              </>
             )}
           </section>
+        )}
+
+        {activeTab !== 'pendaftar' && contentState === 'loading' && <DataLoading label="Memuat konten..." />}
+        {activeTab !== 'pendaftar' && contentState === 'error' && (
+          <DataError
+            title="Konten gagal dimuat"
+            message={contentError ?? NETWORK_LOAD_MESSAGE}
+            onRetry={retryContent}
+          />
         )}
 
         {/* ========================================================================= */}
         {/* TAB 2: JADWAL KOPDAR & AGENDA                                             */}
         {/* ========================================================================= */}
-        {activeTab === 'agenda' && (
-          <section id="admin-panel-agenda" role="tabpanel" aria-label="Jadwal kopdar dan agenda" className="space-y-6">
+        {activeTab === 'agenda' && contentReady && (
+          <section id="admin-panel-agenda" role="tabpanel" aria-labelledby="admin-tab-agenda" className="space-y-6">
             <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
@@ -1595,7 +1964,7 @@ export default function AdminDashboardClient() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleDeleteAgenda(agenda.id)}
+                        onClick={() => requestDeleteAgenda(agenda)}
                         className="inline-flex items-center gap-1 min-h-[36px] px-3 py-1 rounded-lg text-red-700 hover:bg-red-50 text-xs font-semibold transition-colors cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -1612,8 +1981,8 @@ export default function AdminDashboardClient() {
         {/* ========================================================================= */}
         {/* TAB 3: INFO LOWONGAN KERJA & PELUANG ALUMNI                               */}
         {/* ========================================================================= */}
-        {activeTab === 'loker' && (
-          <section id="admin-panel-loker" role="tabpanel" aria-label="Info lowongan kerja" className="space-y-6">
+        {activeTab === 'loker' && contentReady && (
+          <section id="admin-panel-loker" role="tabpanel" aria-labelledby="admin-tab-loker" className="space-y-6">
             <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
@@ -1642,7 +2011,7 @@ export default function AdminDashboardClient() {
                   <input
                     type="text"
                     placeholder="Cari lowongan berdasarkan posisi, perusahaan, atau rujukan..."
-                    value={lokerSearch}
+                    aria-label="Cari lowongan kerja" value={lokerSearch}
                     onChange={(e) => setLokerSearch(e.target.value)}
                     className="w-full min-h-[42px] pl-10 pr-9 py-2 text-sm rounded-xl bg-white border border-slate-300 text-slate-900 focus:border-[#0C2340] focus:ring-2 focus:ring-[#0C2340]/15 focus:outline-hidden"
                   />
@@ -1659,7 +2028,7 @@ export default function AdminDashboardClient() {
                 </div>
 
                 <select
-                  value={lokerWilayahFilter}
+                  aria-label="Filter wilayah lowongan" value={lokerWilayahFilter}
                   onChange={(e) => setLokerWilayahFilter(e.target.value)}
                   className="min-h-[42px] px-3.5 py-2 text-xs sm:text-sm rounded-xl bg-white border border-slate-300 text-slate-900 focus:border-[#0C2340] focus:ring-2 focus:ring-[#0C2340]/15 focus:outline-hidden cursor-pointer font-medium"
                 >
@@ -1761,7 +2130,7 @@ export default function AdminDashboardClient() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleDeleteLoker(loker.id)}
+                        onClick={() => requestDeleteLoker(loker)}
                         className="inline-flex items-center gap-1 min-h-[36px] px-3 py-1 rounded-lg text-red-700 hover:bg-red-50 text-xs font-semibold transition-colors cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -1778,8 +2147,8 @@ export default function AdminDashboardClient() {
         {/* ========================================================================= */}
         {/* TAB: DOKUMENTASI & BERITA KEGIATAN                                         */}
         {/* ========================================================================= */}
-        {activeTab === 'berita' && (
-          <section id="admin-panel-berita" role="tabpanel" aria-label="Dokumentasi dan berita kegiatan" className="space-y-6">
+        {activeTab === 'berita' && contentReady && (
+          <section id="admin-panel-berita" role="tabpanel" aria-labelledby="admin-tab-berita" className="space-y-6">
             {/* Header Modul & Filter */}
             <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -1808,7 +2177,7 @@ export default function AdminDashboardClient() {
                   <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
-                    value={beritaSearch}
+                    aria-label="Cari dokumentasi atau berita" value={beritaSearch}
                     onChange={(e) => setBeritaSearch(e.target.value)}
                     placeholder="Cari judul, ringkasan, atau wilayah..."
                     className="w-full min-h-[42px] pl-10 pr-9 py-2 text-sm rounded-xl border border-slate-300 focus:border-[#0C2340] focus:ring-2 focus:ring-[#0C2340]/15 focus:outline-hidden"
@@ -1826,7 +2195,7 @@ export default function AdminDashboardClient() {
                 </div>
 
                 <select
-                  value={beritaKategoriFilter}
+                  aria-label="Filter kategori berita" value={beritaKategoriFilter}
                   onChange={(e) => setBeritaKategoriFilter(e.target.value)}
                   className="min-h-[42px] px-3.5 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:border-[#0C2340] focus:ring-2 focus:ring-[#0C2340]/15 focus:outline-hidden bg-white text-slate-800 font-medium cursor-pointer"
                 >
@@ -1944,7 +2313,8 @@ export default function AdminDashboardClient() {
                         <button
                           type="button"
                           onClick={() => handleTogglePublishBerita(berita)}
-                          className={`inline-flex items-center gap-1 font-semibold px-2 py-1 rounded transition-colors ${
+                          disabled={isPending(`berita:${berita.id}`)}
+                          className={`inline-flex items-center gap-1 font-semibold px-2 py-1 rounded transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${
                             berita.published
                               ? 'text-amber-700 hover:bg-amber-100'
                               : 'text-emerald-700 hover:bg-emerald-100'
@@ -1966,7 +2336,7 @@ export default function AdminDashboardClient() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleDeleteBerita(berita.id, berita.judul)}
+                          onClick={() => requestDeleteBerita(berita)}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-rose-600 hover:bg-rose-50 font-semibold transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1984,8 +2354,8 @@ export default function AdminDashboardClient() {
         {/* ========================================================================= */}
         {/* TAB 4: PENGURUS & 9 KORWIL                                                */}
         {/* ========================================================================= */}
-        {activeTab === 'pengurus' && pengurusData && (
-          <form id="admin-panel-pengurus" role="tabpanel" aria-label="Pengurus dan korwil" onSubmit={handleSavePengurus} className="space-y-8">
+        {activeTab === 'pengurus' && contentReady && pengurusData && (
+          <form id="admin-panel-pengurus" role="tabpanel" aria-labelledby="admin-tab-pengurus" onSubmit={handleSavePengurus} className="space-y-8">
             {/* 1. Pengurus Harian */}
             <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6 shadow-xs">
               <div className="space-y-1 border-b border-slate-200 pb-4">
@@ -1997,10 +2367,10 @@ export default function AdminDashboardClient() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
+                  <label htmlFor="admin-field-1" className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
                     Dewan Pembina &amp; Penasihat
                   </label>
-                  <input
+                  <input id="admin-field-1"
                     type="text"
                     value={pengurusData.dewanPembina}
                     onChange={(e) =>
@@ -2012,10 +2382,10 @@ export default function AdminDashboardClient() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
+                  <label htmlFor="admin-field-2" className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
                     Ketua Wilayah Jabodetabek
                   </label>
-                  <input
+                  <input id="admin-field-2"
                     type="text"
                     value={pengurusData.ketuaWilayah}
                     onChange={(e) =>
@@ -2027,10 +2397,10 @@ export default function AdminDashboardClient() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
+                  <label htmlFor="admin-field-3" className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
                     Wakil Ketua Wilayah
                   </label>
-                  <input
+                  <input id="admin-field-3"
                     type="text"
                     value={pengurusData.wakilKetua}
                     onChange={(e) =>
@@ -2042,10 +2412,10 @@ export default function AdminDashboardClient() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
+                  <label htmlFor="admin-field-4" className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
                     Sekretaris Wilayah
                   </label>
-                  <input
+                  <input id="admin-field-4"
                     type="text"
                     value={pengurusData.sekretaris}
                     onChange={(e) =>
@@ -2057,10 +2427,10 @@ export default function AdminDashboardClient() {
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
+                  <label htmlFor="admin-field-5" className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
                     Bendahara Wilayah
                   </label>
-                  <input
+                  <input id="admin-field-5"
                     type="text"
                     value={pengurusData.bendahara}
                     onChange={(e) =>
@@ -2084,10 +2454,10 @@ export default function AdminDashboardClient() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
+                  <label htmlFor="admin-field-6" className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
                     Bidang Karier &amp; Mentoring
                   </label>
-                  <input
+                  <input id="admin-field-6"
                     type="text"
                     value={pengurusData.bidangKarier}
                     onChange={(e) =>
@@ -2098,10 +2468,10 @@ export default function AdminDashboardClient() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
+                  <label htmlFor="admin-field-7" className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
                     Bidang Wirausaha &amp; Kemitraan
                   </label>
-                  <input
+                  <input id="admin-field-7"
                     type="text"
                     value={pengurusData.bidangUsaha}
                     onChange={(e) =>
@@ -2112,10 +2482,10 @@ export default function AdminDashboardClient() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
+                  <label htmlFor="admin-field-8" className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
                     Bidang Kopdar &amp; Kegiatan Sosial
                   </label>
-                  <input
+                  <input id="admin-field-8"
                     type="text"
                     value={pengurusData.bidangKopdar}
                     onChange={(e) =>
@@ -2126,10 +2496,10 @@ export default function AdminDashboardClient() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
+                  <label htmlFor="admin-field-9" className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
                     Bidang Humas &amp; Informasi
                   </label>
-                  <input
+                  <input id="admin-field-9"
                     type="text"
                     value={pengurusData.bidangHumas}
                     onChange={(e) =>
@@ -2166,8 +2536,8 @@ export default function AdminDashboardClient() {
                         {wil.nama}
                       </span>
                       <div>
-                        <label className="block text-xs text-[#475569] mb-1">Nama Koordinator</label>
-                        <input
+                        <label htmlFor="admin-field-10" className="block text-xs text-[#475569] mb-1">Nama Koordinator</label>
+                        <input id="admin-field-10"
                           type="text"
                           value={current.nama}
                           onChange={(e) => {
@@ -2182,8 +2552,8 @@ export default function AdminDashboardClient() {
                         />
                       </div>
                       <div>
-                        <label className="block text-xs text-[#475569] mb-1">Kontak WhatsApp</label>
-                        <input
+                        <label htmlFor="admin-field-11" className="block text-xs text-[#475569] mb-1">Kontak WhatsApp</label>
+                        <input id="admin-field-11"
                           type="text"
                           value={current.whatsapp}
                           onChange={(e) => {
@@ -2198,8 +2568,8 @@ export default function AdminDashboardClient() {
                         />
                       </div>
                       <div>
-                        <label className="block text-xs text-[#475569] mb-1">Rencana Titik Kumpul</label>
-                        <input
+                        <label htmlFor="admin-field-12" className="block text-xs text-[#475569] mb-1">Rencana Titik Kumpul</label>
+                        <input id="admin-field-12"
                           type="text"
                           value={current.titikKumpul}
                           onChange={(e) => {
@@ -2222,7 +2592,8 @@ export default function AdminDashboardClient() {
             <div className="flex justify-end pt-2">
               <button
                 type="submit"
-                className="inline-flex items-center gap-2 min-h-[48px] px-6 py-3 rounded-lg bg-[#0C2340] hover:bg-[#08182E] text-white text-base font-semibold transition-colors cursor-pointer shadow-md"
+                disabled={isPending('save-pengurus')}
+                className="inline-flex items-center gap-2 min-h-[48px] px-6 py-3 rounded-lg bg-[#0C2340] hover:bg-[#08182E] text-white text-base font-semibold transition-colors cursor-pointer shadow-md disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <Save className="w-5 h-5" />
                 Simpan Seluruh Data Pengurus
@@ -2234,8 +2605,8 @@ export default function AdminDashboardClient() {
         {/* ========================================================================= */}
         {/* TAB 4: KONTAK & PENGATURAN KOMUNITAS                                      */}
         {/* ========================================================================= */}
-        {activeTab === 'landing' && landingData && (
-          <form id="admin-panel-landing" role="tabpanel" aria-label="Konten beranda" onSubmit={handleSaveLanding} className="space-y-6">
+        {activeTab === 'landing' && contentReady && landingData && (
+          <form id="admin-panel-landing" role="tabpanel" aria-labelledby="admin-tab-landing" onSubmit={handleSaveLanding} className="space-y-6">
             <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-5 shadow-xs">
               <div className="space-y-1 border-b border-slate-200 pb-4">
                 <h2 className="text-lg sm:text-xl font-bold text-[#0C2340]">Hero Beranda</h2>
@@ -2247,8 +2618,8 @@ export default function AdminDashboardClient() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                 <div>
-                  <label className={adminLabelClass}>Label Kecil di Atas Judul</label>
-                  <input
+                  <label htmlFor="admin-field-13" className={adminLabelClass}>Label Kecil di Atas Judul</label>
+                  <input id="admin-field-13"
                     type="text"
                     value={landingData.heroEyebrow}
                     onChange={(e) => patchLanding({ heroEyebrow: e.target.value })}
@@ -2256,8 +2627,8 @@ export default function AdminDashboardClient() {
                   />
                 </div>
                 <div>
-                  <label className={adminLabelClass}>Judul Utama</label>
-                  <input
+                  <label htmlFor="admin-field-14" className={adminLabelClass}>Judul Utama</label>
+                  <input id="admin-field-14"
                     type="text"
                     value={landingData.heroTitle}
                     onChange={(e) => patchLanding({ heroTitle: e.target.value })}
@@ -2265,8 +2636,8 @@ export default function AdminDashboardClient() {
                   />
                 </div>
                 <div>
-                  <label className={adminLabelClass}>Kata Penekanan (warna emas)</label>
-                  <input
+                  <label htmlFor="admin-field-15" className={adminLabelClass}>Kata Penekanan (warna emas)</label>
+                  <input id="admin-field-15"
                     type="text"
                     value={landingData.heroHighlight}
                     onChange={(e) => patchLanding({ heroHighlight: e.target.value })}
@@ -2274,8 +2645,8 @@ export default function AdminDashboardClient() {
                   />
                 </div>
                 <div>
-                  <label className={adminLabelClass}>Tombol Utama</label>
-                  <input
+                  <label htmlFor="admin-field-16" className={adminLabelClass}>Tombol Utama</label>
+                  <input id="admin-field-16"
                     type="text"
                     value={landingData.heroPrimaryCta}
                     onChange={(e) => patchLanding({ heroPrimaryCta: e.target.value })}
@@ -2283,8 +2654,8 @@ export default function AdminDashboardClient() {
                   />
                 </div>
                 <div>
-                  <label className={adminLabelClass}>Tombol Sekunder</label>
-                  <input
+                  <label htmlFor="admin-field-17" className={adminLabelClass}>Tombol Sekunder</label>
+                  <input id="admin-field-17"
                     type="text"
                     value={landingData.heroSecondaryCta}
                     onChange={(e) => patchLanding({ heroSecondaryCta: e.target.value })}
@@ -2292,8 +2663,8 @@ export default function AdminDashboardClient() {
                   />
                 </div>
                 <div>
-                  <label className={adminLabelClass}>Judul Kartu Foto</label>
-                  <input
+                  <label htmlFor="admin-field-18" className={adminLabelClass}>Judul Kartu Foto</label>
+                  <input id="admin-field-18"
                     type="text"
                     value={landingData.heroBadgeTitle}
                     onChange={(e) => patchLanding({ heroBadgeTitle: e.target.value })}
@@ -2301,8 +2672,8 @@ export default function AdminDashboardClient() {
                   />
                 </div>
                 <div>
-                  <label className={adminLabelClass}>Subjudul Kartu Foto</label>
-                  <input
+                  <label htmlFor="admin-field-19" className={adminLabelClass}>Subjudul Kartu Foto</label>
+                  <input id="admin-field-19"
                     type="text"
                     value={landingData.heroBadgeSubtitle}
                     onChange={(e) => patchLanding({ heroBadgeSubtitle: e.target.value })}
@@ -2310,8 +2681,8 @@ export default function AdminDashboardClient() {
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className={adminLabelClass}>Deskripsi Pembuka</label>
-                  <textarea
+                  <label htmlFor="admin-field-20" className={adminLabelClass}>Deskripsi Pembuka</label>
+                  <textarea id="admin-field-20"
                     rows={3}
                     value={landingData.heroSubtitle}
                     onChange={(e) => patchLanding({ heroSubtitle: e.target.value })}
@@ -2382,8 +2753,8 @@ export default function AdminDashboardClient() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                 <div>
-                  <label className={adminLabelClass}>Judul Bagian</label>
-                  <input
+                  <label htmlFor="admin-field-21" className={adminLabelClass}>Judul Bagian</label>
+                  <input id="admin-field-21"
                     type="text"
                     value={landingData.sebaranTitle}
                     onChange={(e) => patchLanding({ sebaranTitle: e.target.value })}
@@ -2391,8 +2762,8 @@ export default function AdminDashboardClient() {
                   />
                 </div>
                 <div>
-                  <label className={adminLabelClass}>Label Tombol</label>
-                  <input
+                  <label htmlFor="admin-field-22" className={adminLabelClass}>Label Tombol</label>
+                  <input id="admin-field-22"
                     type="text"
                     value={landingData.sebaranCta}
                     onChange={(e) => patchLanding({ sebaranCta: e.target.value })}
@@ -2400,8 +2771,8 @@ export default function AdminDashboardClient() {
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className={adminLabelClass}>Deskripsi</label>
-                  <textarea
+                  <label htmlFor="admin-field-23" className={adminLabelClass}>Deskripsi</label>
+                  <textarea id="admin-field-23"
                     rows={3}
                     value={landingData.sebaranDescription}
                     onChange={(e) => patchLanding({ sebaranDescription: e.target.value })}
@@ -2465,8 +2836,8 @@ export default function AdminDashboardClient() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                 <div>
-                  <label className={adminLabelClass}>Label Kecil</label>
-                  <input
+                  <label htmlFor="admin-field-24" className={adminLabelClass}>Label Kecil</label>
+                  <input id="admin-field-24"
                     type="text"
                     value={landingData.programEyebrow}
                     onChange={(e) => patchLanding({ programEyebrow: e.target.value })}
@@ -2474,8 +2845,8 @@ export default function AdminDashboardClient() {
                   />
                 </div>
                 <div>
-                  <label className={adminLabelClass}>Judul Bagian</label>
-                  <input
+                  <label htmlFor="admin-field-25" className={adminLabelClass}>Judul Bagian</label>
+                  <input id="admin-field-25"
                     type="text"
                     value={landingData.programTitle}
                     onChange={(e) => patchLanding({ programTitle: e.target.value })}
@@ -2483,8 +2854,8 @@ export default function AdminDashboardClient() {
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className={adminLabelClass}>Deskripsi</label>
-                  <textarea
+                  <label htmlFor="admin-field-26" className={adminLabelClass}>Deskripsi</label>
+                  <textarea id="admin-field-26"
                     rows={2}
                     value={landingData.programDescription}
                     onChange={(e) => patchLanding({ programDescription: e.target.value })}
@@ -2562,8 +2933,8 @@ export default function AdminDashboardClient() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                 <div>
-                  <label className={adminLabelClass}>Label Kecil</label>
-                  <input
+                  <label htmlFor="admin-field-27" className={adminLabelClass}>Label Kecil</label>
+                  <input id="admin-field-27"
                     type="text"
                     value={landingData.kopdarEyebrow}
                     onChange={(e) => patchLanding({ kopdarEyebrow: e.target.value })}
@@ -2571,8 +2942,8 @@ export default function AdminDashboardClient() {
                   />
                 </div>
                 <div>
-                  <label className={adminLabelClass}>Judul Banner</label>
-                  <input
+                  <label htmlFor="admin-field-28" className={adminLabelClass}>Judul Banner</label>
+                  <input id="admin-field-28"
                     type="text"
                     value={landingData.kopdarTitle}
                     onChange={(e) => patchLanding({ kopdarTitle: e.target.value })}
@@ -2580,8 +2951,8 @@ export default function AdminDashboardClient() {
                   />
                 </div>
                 <div>
-                  <label className={adminLabelClass}>Label Tombol</label>
-                  <input
+                  <label htmlFor="admin-field-29" className={adminLabelClass}>Label Tombol</label>
+                  <input id="admin-field-29"
                     type="text"
                     value={landingData.kopdarCta}
                     onChange={(e) => patchLanding({ kopdarCta: e.target.value })}
@@ -2589,8 +2960,8 @@ export default function AdminDashboardClient() {
                   />
                 </div>
                 <div>
-                  <label className={adminLabelClass}>Judul Bagian Cerita</label>
-                  <input
+                  <label htmlFor="admin-field-30" className={adminLabelClass}>Judul Bagian Cerita</label>
+                  <input id="admin-field-30"
                     type="text"
                     value={landingData.ceritaTitle}
                     onChange={(e) => patchLanding({ ceritaTitle: e.target.value })}
@@ -2598,8 +2969,8 @@ export default function AdminDashboardClient() {
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className={adminLabelClass}>Deskripsi Banner</label>
-                  <textarea
+                  <label htmlFor="admin-field-31" className={adminLabelClass}>Deskripsi Banner</label>
+                  <textarea id="admin-field-31"
                     rows={3}
                     value={landingData.kopdarDescription}
                     onChange={(e) => patchLanding({ kopdarDescription: e.target.value })}
@@ -2612,7 +2983,8 @@ export default function AdminDashboardClient() {
             <div className="flex justify-end pt-2">
               <button
                 type="submit"
-                className="inline-flex items-center gap-2 min-h-[48px] px-6 py-3 rounded-lg bg-[#0C2340] hover:bg-[#08182E] text-white text-base font-semibold transition-colors cursor-pointer shadow-md"
+                disabled={isPending('save-landing')}
+                className="inline-flex items-center gap-2 min-h-[48px] px-6 py-3 rounded-lg bg-[#0C2340] hover:bg-[#08182E] text-white text-base font-semibold transition-colors cursor-pointer shadow-md disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <Save className="w-5 h-5" />
                 Simpan Konten Beranda
@@ -2621,8 +2993,8 @@ export default function AdminDashboardClient() {
           </form>
         )}
 
-        {activeTab === 'settings' && settingsData && (
-          <form id="admin-panel-settings" role="tabpanel" aria-label="Kontak dan komunitas" onSubmit={handleSaveSettings} className="space-y-6">
+        {activeTab === 'settings' && contentReady && settingsData && (
+          <form id="admin-panel-settings" role="tabpanel" aria-labelledby="admin-tab-settings" onSubmit={handleSaveSettings} className="space-y-6">
             <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6 shadow-xs">
               <div className="space-y-1 border-b border-slate-200 pb-4">
                 <h2 className="text-lg sm:text-xl font-bold text-[#0C2340]">
@@ -2635,10 +3007,10 @@ export default function AdminDashboardClient() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                 <div>
-                  <label className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
+                  <label htmlFor="admin-field-32" className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
                     Nomor WhatsApp Resmi Sekretariat
                   </label>
-                  <input
+                  <input id="admin-field-32"
                     type="text"
                     value={settingsData.contactWhatsapp}
                     onChange={(e) =>
@@ -2650,10 +3022,10 @@ export default function AdminDashboardClient() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
+                  <label htmlFor="admin-field-33" className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
                     Alamat Email Resmi Sekretariat
                   </label>
-                  <input
+                  <input id="admin-field-33"
                     type="email"
                     value={settingsData.contactEmail}
                     onChange={(e) =>
@@ -2665,10 +3037,10 @@ export default function AdminDashboardClient() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
+                  <label htmlFor="admin-field-34" className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
                     Jadwal Kopdar Pertama Wilayah
                   </label>
-                  <input
+                  <input id="admin-field-34"
                     type="text"
                     value={settingsData.firstKopdarDate}
                     onChange={(e) =>
@@ -2680,10 +3052,10 @@ export default function AdminDashboardClient() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
+                  <label htmlFor="admin-field-35" className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
                     Lokasi Kopdar Pertama Wilayah
                   </label>
-                  <input
+                  <input id="admin-field-35"
                     type="text"
                     value={settingsData.firstKopdarLocation}
                     onChange={(e) =>
@@ -2695,10 +3067,10 @@ export default function AdminDashboardClient() {
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
+                  <label htmlFor="admin-field-36" className="block text-xs font-bold text-[#0C2340] mb-1.5 uppercase">
                     Status Hubungan dengan PP IKA UMS Pusat
                   </label>
-                  <input
+                  <input id="admin-field-36"
                     type="text"
                     value={settingsData.ppIkaUmsStatus}
                     onChange={(e) =>
@@ -2713,7 +3085,8 @@ export default function AdminDashboardClient() {
               <div className="flex justify-end pt-4 border-t border-slate-200">
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-2 min-h-[48px] px-6 py-3 rounded-lg bg-[#0C2340] hover:bg-[#08182E] text-white text-base font-semibold transition-colors cursor-pointer shadow-md"
+                  disabled={isPending('save-settings')}
+                  className="inline-flex items-center gap-2 min-h-[48px] px-6 py-3 rounded-lg bg-[#0C2340] hover:bg-[#08182E] text-white text-base font-semibold transition-colors cursor-pointer shadow-md disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   <Save className="w-5 h-5" />
                   Simpan Pengaturan Organisasi
@@ -2727,7 +3100,7 @@ export default function AdminDashboardClient() {
       {/* ========================================================================= */}
       {/* MODAL 1: TAMBAH ALUMNI MANUAL                                             */}
       {/* ========================================================================= */}
-      <Dialog open={manualAlumniOpen} onOpenChange={setManualAlumniOpen}>
+      <Dialog open={manualAlumniOpen} onOpenChange={dialogChange(setManualAlumniOpen)}>
         <DialogContent className="max-w-lg bg-white border border-slate-200 shadow-xl p-6 sm:p-8 rounded-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader className="space-y-1.5 border-b border-slate-200 pb-3">
             <DialogTitle className="text-xl font-bold text-[#0C2340]">
@@ -2739,11 +3112,12 @@ export default function AdminDashboardClient() {
           </DialogHeader>
 
           <form onSubmit={handleSaveManualAlumni} className="space-y-4 pt-2">
+            <FormAlert message={modalError} />
             <div>
-              <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+              <label htmlFor="dlg-manual-37" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
                 Nama Lengkap (beserta gelar jika ada) *
               </label>
-              <input
+              <input id="dlg-manual-37"
                 type="text"
                 required
                 value={newAlumni.namaLengkap}
@@ -2755,8 +3129,8 @@ export default function AdminDashboardClient() {
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Angkatan *</label>
-                <select
+                <label htmlFor="dlg-manual-38" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Angkatan *</label>
+                <select id="dlg-manual-38"
                   value={newAlumni.angkatan}
                   onChange={(e) => setNewAlumni({ ...newAlumni, angkatan: Number(e.target.value) })}
                   className="w-full min-h-[42px] px-3 py-2 text-sm rounded-lg bg-white border border-slate-300 text-[#0C2340]"
@@ -2770,8 +3144,8 @@ export default function AdminDashboardClient() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Wilayah Domisili *</label>
-                <select
+                <label htmlFor="dlg-manual-39" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Wilayah Domisili *</label>
+                <select id="dlg-manual-39"
                   value={newAlumni.wilayah}
                   onChange={(e) => setNewAlumni({ ...newAlumni, wilayah: e.target.value })}
                   className="w-full min-h-[42px] px-3 py-2 text-sm rounded-lg bg-white border border-slate-300 text-[#0C2340]"
@@ -2786,8 +3160,8 @@ export default function AdminDashboardClient() {
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Program Studi UMS *</label>
-              <select
+              <label htmlFor="dlg-manual-40" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Program Studi UMS *</label>
+              <select id="dlg-manual-40"
                 value={newAlumni.prodi}
                 onChange={(e) => setNewAlumni({ ...newAlumni, prodi: e.target.value })}
                 className="w-full min-h-[42px] px-3 py-2 text-sm rounded-lg bg-white border border-slate-300 text-[#0C2340]"
@@ -2802,8 +3176,8 @@ export default function AdminDashboardClient() {
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">No. WhatsApp *</label>
-                <input
+                <label htmlFor="dlg-manual-41" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">No. WhatsApp *</label>
+                <input id="dlg-manual-41"
                   type="tel"
                   required
                   placeholder="081234567890"
@@ -2814,8 +3188,8 @@ export default function AdminDashboardClient() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Email (Opsional)</label>
-                <input
+                <label htmlFor="dlg-manual-42" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Email (Opsional)</label>
+                <input id="dlg-manual-42"
                   type="email"
                   placeholder="nama@email.com"
                   value={newAlumni.email}
@@ -2827,8 +3201,8 @@ export default function AdminDashboardClient() {
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Pekerjaan</label>
-                <input
+                <label htmlFor="dlg-manual-43" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Pekerjaan</label>
+                <input id="dlg-manual-43"
                   type="text"
                   placeholder="Software Engineer"
                   value={newAlumni.pekerjaan}
@@ -2837,8 +3211,8 @@ export default function AdminDashboardClient() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Perusahaan / Usaha</label>
-                <input
+                <label htmlFor="dlg-manual-44" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Perusahaan / Usaha</label>
+                <input id="dlg-manual-44"
                   type="text"
                   placeholder="PT Nusantara / Wirausaha"
                   value={newAlumni.perusahaan}
@@ -2873,16 +3247,17 @@ export default function AdminDashboardClient() {
             <div className="flex justify-end gap-2.5 pt-4 border-t border-slate-200">
               <button
                 type="button"
-                onClick={() => setManualAlumniOpen(false)}
+                onClick={() => dialogChange(setManualAlumniOpen)(false)}
                 className="min-h-[44px] px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold border border-slate-300 hover:bg-slate-100 text-[#0C2340]"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] px-5 py-2 rounded-lg bg-[#0C2340] hover:bg-[#08182E] text-white text-xs sm:text-sm font-semibold"
+                disabled={isPending('save-alumni')}
+                className="min-h-[44px] px-5 py-2 rounded-lg bg-[#0C2340] hover:bg-[#08182E] text-white text-xs sm:text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-60"
               >
-                Simpan Alumni
+                {isPending('save-alumni') ? 'Menyimpan...' : 'Simpan Alumni'}
               </button>
             </div>
           </form>
@@ -2892,7 +3267,7 @@ export default function AdminDashboardClient() {
       {/* ========================================================================= */}
       {/* MODAL 2: TAMBAH JADWAL KOPDAR                                             */}
       {/* ========================================================================= */}
-      <Dialog open={agendaModalOpen} onOpenChange={setAgendaModalOpen}>
+      <Dialog open={agendaModalOpen} onOpenChange={dialogChange(setAgendaModalOpen)}>
         <DialogContent className="max-w-lg bg-white border border-slate-200 shadow-xl p-6 sm:p-8 rounded-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader className="space-y-1.5 border-b border-slate-200 pb-3">
             <DialogTitle className="text-xl font-bold text-[#0C2340]">
@@ -2904,11 +3279,12 @@ export default function AdminDashboardClient() {
           </DialogHeader>
 
           <form onSubmit={handleSaveAgenda} className="space-y-4 pt-2">
+            <FormAlert message={modalError} />
             <div>
-              <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+              <label htmlFor="dlg-agenda-45" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
                 Judul Kopdar / Pertemuan *
               </label>
-              <input
+              <input id="dlg-agenda-45"
                 type="text"
                 required
                 placeholder="Contoh: Kopdar Temu Santai Alumni UMS Jaksel"
@@ -2920,8 +3296,8 @@ export default function AdminDashboardClient() {
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Jenis Kegiatan *</label>
-                <select
+                <label htmlFor="dlg-agenda-46" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Jenis Kegiatan *</label>
+                <select id="dlg-agenda-46"
                   value={newAgenda.jenis}
                   onChange={(e) => setNewAgenda({ ...newAgenda, jenis: e.target.value })}
                   className="w-full min-h-[42px] px-3 py-2 text-sm rounded-lg bg-white border border-slate-300 text-[#0C2340]"
@@ -2933,8 +3309,8 @@ export default function AdminDashboardClient() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Wilayah *</label>
-                <select
+                <label htmlFor="dlg-agenda-47" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Wilayah *</label>
+                <select id="dlg-agenda-47"
                   value={newAgenda.wilayah}
                   onChange={(e) => setNewAgenda({ ...newAgenda, wilayah: e.target.value })}
                   className="w-full min-h-[42px] px-3 py-2 text-sm rounded-lg bg-white border border-slate-300 text-[#0C2340]"
@@ -2950,8 +3326,8 @@ export default function AdminDashboardClient() {
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Hari &amp; Tanggal *</label>
-                <input
+                <label htmlFor="dlg-agenda-48" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Hari &amp; Tanggal *</label>
+                <input id="dlg-agenda-48"
                   type="text"
                   required
                   placeholder="Sabtu, 28 Nov 2026"
@@ -2962,8 +3338,8 @@ export default function AdminDashboardClient() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Waktu WIB</label>
-                <input
+                <label htmlFor="dlg-agenda-49" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Waktu WIB</label>
+                <input id="dlg-agenda-49"
                   type="text"
                   placeholder="09.00 - 12.00 WIB"
                   value={newAgenda.jamWIB}
@@ -2974,10 +3350,10 @@ export default function AdminDashboardClient() {
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+              <label htmlFor="dlg-agenda-50" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
                 Lokasi Spesifik / Titik Temu *
               </label>
-              <input
+              <input id="dlg-agenda-50"
                 type="text"
                 required
                 placeholder="Aula Pertemuan TB Simatupang / Kafe Tebet"
@@ -2989,8 +3365,8 @@ export default function AdminDashboardClient() {
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Kapasitas Kursi</label>
-                <input
+                <label htmlFor="dlg-agenda-51" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Kapasitas Kursi</label>
+                <input id="dlg-agenda-51"
                   type="number"
                   min="5"
                   max="500"
@@ -3001,8 +3377,8 @@ export default function AdminDashboardClient() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Penanggung Jawab</label>
-                <input
+                <label htmlFor="dlg-agenda-52" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Penanggung Jawab</label>
+                <input id="dlg-agenda-52"
                   type="text"
                   placeholder="Panitia Kopdar Jaksel"
                   value={newAgenda.penanggungJawab}
@@ -3015,16 +3391,17 @@ export default function AdminDashboardClient() {
             <div className="flex justify-end gap-2.5 pt-4 border-t border-slate-200">
               <button
                 type="button"
-                onClick={() => setAgendaModalOpen(false)}
+                onClick={() => dialogChange(setAgendaModalOpen)(false)}
                 className="min-h-[44px] px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold border border-slate-300 hover:bg-slate-100 text-[#0C2340]"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] px-5 py-2 rounded-lg bg-[#0C2340] hover:bg-[#08182E] text-white text-xs sm:text-sm font-semibold"
+                disabled={isPending('save-agenda')}
+                className="min-h-[44px] px-5 py-2 rounded-lg bg-[#0C2340] hover:bg-[#08182E] text-white text-xs sm:text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-60"
               >
-                Simpan &amp; Terbitkan
+                {isPending('save-agenda') ? 'Menyimpan...' : 'Simpan & Terbitkan'}
               </button>
             </div>
           </form>
@@ -3034,7 +3411,7 @@ export default function AdminDashboardClient() {
       {/* ========================================================================= */}
       {/* MODAL 3: TAMBAH INFO LOKER BARU                                           */}
       {/* ========================================================================= */}
-      <Dialog open={lokerModalOpen} onOpenChange={setLokerModalOpen}>
+      <Dialog open={lokerModalOpen} onOpenChange={dialogChange(setLokerModalOpen)}>
         <DialogContent className="max-w-xl bg-white border border-slate-200 shadow-xl p-6 sm:p-8 rounded-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader className="space-y-1.5 border-b border-slate-200 pb-3">
             <DialogTitle className="text-xl font-bold text-[#0C2340]">
@@ -3046,12 +3423,13 @@ export default function AdminDashboardClient() {
           </DialogHeader>
 
           <form onSubmit={handleSaveLoker} className="space-y-4 pt-2">
+            <FormAlert message={modalError} />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+                <label htmlFor="dlg-loker-53" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
                   Posisi Pekerjaan *
                 </label>
-                <input
+                <input id="dlg-loker-53"
                   type="text"
                   required
                   placeholder="Contoh: Frontend Developer"
@@ -3062,10 +3440,10 @@ export default function AdminDashboardClient() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+                <label htmlFor="dlg-loker-54" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
                   Nama Perusahaan / Usaha *
                 </label>
-                <input
+                <input id="dlg-loker-54"
                   type="text"
                   required
                   placeholder="Contoh: PT Teknologi Bangsa"
@@ -3078,10 +3456,10 @@ export default function AdminDashboardClient() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+                <label htmlFor="dlg-loker-55" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
                   Bidang Industri *
                 </label>
-                <select
+                <select id="dlg-loker-55"
                   value={newLoker.industri}
                   onChange={(e) => setNewLoker({ ...newLoker, industri: e.target.value })}
                   className="w-full min-h-[42px] px-3 py-2 text-sm rounded-lg bg-white border border-slate-300 text-[#0C2340]"
@@ -3099,10 +3477,10 @@ export default function AdminDashboardClient() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+                <label htmlFor="dlg-loker-56" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
                   Wilayah Penempatan *
                 </label>
-                <select
+                <select id="dlg-loker-56"
                   value={newLoker.wilayah}
                   onChange={(e) => setNewLoker({ ...newLoker, wilayah: e.target.value })}
                   className="w-full min-h-[42px] px-3 py-2 text-sm rounded-lg bg-white border border-slate-300 text-[#0C2340]"
@@ -3119,10 +3497,10 @@ export default function AdminDashboardClient() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+                <label htmlFor="dlg-loker-57" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
                   Tipe Pekerjaan *
                 </label>
-                <select
+                <select id="dlg-loker-57"
                   value={newLoker.tipeKerja}
                   onChange={(e) =>
                     setNewLoker({
@@ -3140,10 +3518,10 @@ export default function AdminDashboardClient() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+                <label htmlFor="dlg-loker-58" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
                   Sistem Kerja *
                 </label>
-                <select
+                <select id="dlg-loker-58"
                   value={newLoker.sistemKerja}
                   onChange={(e) =>
                     setNewLoker({
@@ -3162,10 +3540,10 @@ export default function AdminDashboardClient() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+                <label htmlFor="dlg-loker-59" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
                   Perkiraan Gaji (Opsional)
                 </label>
-                <input
+                <input id="dlg-loker-59"
                   type="text"
                   placeholder="Contoh: Rp 7.000.000 - Rp 10.000.000"
                   value={newLoker.gajiPerkiraan}
@@ -3175,10 +3553,10 @@ export default function AdminDashboardClient() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+                <label htmlFor="dlg-loker-60" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
                   Alumni UMS Rujukan (Opsional)
                 </label>
-                <input
+                <input id="dlg-loker-60"
                   type="text"
                   placeholder="Contoh: Budi Santoso (Informatika '18)"
                   value={newLoker.alumniRujukan}
@@ -3189,10 +3567,10 @@ export default function AdminDashboardClient() {
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+              <label htmlFor="dlg-loker-61" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
                 Kualifikasi &amp; Persyaratan (Pisahkan per baris) *
               </label>
-              <textarea
+              <textarea id="dlg-loker-61"
                 rows={3}
                 required
                 placeholder={"Contoh:\n- Minimal S1 Informatika / Sistem Informasi\n- Pengalaman React & Next.js minimal 1 tahun\n- Disiplin & terbiasa kerja tim"}
@@ -3203,10 +3581,10 @@ export default function AdminDashboardClient() {
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+              <label htmlFor="dlg-loker-62" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
                 Deskripsi Tanggung Jawab *
               </label>
-              <textarea
+              <textarea id="dlg-loker-62"
                 rows={3}
                 required
                 placeholder="Tuliskan tugas harian, tantangan pekerjaan, serta fasilitas kerja..."
@@ -3218,10 +3596,10 @@ export default function AdminDashboardClient() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+                <label htmlFor="dlg-loker-63" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
                   Email / Kontak Lamaran *
                 </label>
-                <input
+                <input id="dlg-loker-63"
                   type="text"
                   required
                   placeholder="hrd@kantor.com atau WA 0812..."
@@ -3232,10 +3610,10 @@ export default function AdminDashboardClient() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+                <label htmlFor="dlg-loker-64" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
                   Tautan Karir Eksternal (Opsional)
                 </label>
-                <input
+                <input id="dlg-loker-64"
                   type="url"
                   placeholder="https://perusahaan.com/karir"
                   value={newLoker.linkLamar}
@@ -3248,16 +3626,17 @@ export default function AdminDashboardClient() {
             <div className="flex justify-end gap-2.5 pt-4 border-t border-slate-200">
               <button
                 type="button"
-                onClick={() => setLokerModalOpen(false)}
+                onClick={() => dialogChange(setLokerModalOpen)(false)}
                 className="min-h-[44px] px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold border border-slate-300 hover:bg-slate-100 text-[#0C2340]"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] px-5 py-2 rounded-lg bg-[#0C2340] hover:bg-[#08182E] text-white text-xs sm:text-sm font-semibold"
+                disabled={isPending('save-loker')}
+                className="min-h-[44px] px-5 py-2 rounded-lg bg-[#0C2340] hover:bg-[#08182E] text-white text-xs sm:text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-60"
               >
-                Simpan &amp; Terbitkan Loker
+                {isPending('save-loker') ? 'Menyimpan...' : 'Simpan & Terbitkan Loker'}
               </button>
             </div>
           </form>
@@ -3267,7 +3646,7 @@ export default function AdminDashboardClient() {
       {/* ========================================================================= */}
       {/* MODAL 4: UNGGAH / UBAH DOKUMENTASI & BERITA KEGIATAN                       */}
       {/* ========================================================================= */}
-      <Dialog open={beritaModalOpen} onOpenChange={setBeritaModalOpen}>
+      <Dialog open={beritaModalOpen} onOpenChange={dialogChange(setBeritaModalOpen)}>
         <DialogContent className="max-w-2xl bg-white border border-slate-200 shadow-xl p-6 sm:p-8 rounded-2xl max-h-[92vh] overflow-y-auto">
           <DialogHeader className="space-y-1.5 border-b border-slate-200 pb-3">
             <DialogTitle className="text-xl font-bold text-[#0C2340]">
@@ -3279,12 +3658,13 @@ export default function AdminDashboardClient() {
           </DialogHeader>
 
           <form onSubmit={handleSaveBerita} className="space-y-4 pt-3">
+            <FormAlert message={modalError} />
             {/* Judul Berita */}
             <div>
-              <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+              <label htmlFor="dlg-berita-65" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
                 Judul Berita / Dokumentasi *
               </label>
-              <input
+              <input id="dlg-berita-65"
                 type="text"
                 required
                 placeholder="Contoh: Kopdar Perdana IKA UMS Jabodetabek Sukses Digelar"
@@ -3297,10 +3677,10 @@ export default function AdminDashboardClient() {
             {/* Kategori & Wilayah */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+                <label htmlFor="dlg-berita-66" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
                   Kategori Kegiatan *
                 </label>
-                <select
+                <select id="dlg-berita-66"
                   value={newBerita.kategori}
                   onChange={(e) => setNewBerita({ ...newBerita, kategori: e.target.value })}
                   className="w-full min-h-[42px] px-3.5 py-2 text-sm rounded-lg bg-white border border-slate-300 text-[#0C2340] focus:border-[#0C2340] focus:outline-hidden"
@@ -3314,10 +3694,10 @@ export default function AdminDashboardClient() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+                <label htmlFor="dlg-berita-67" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
                   Wilayah / Titik Temu
                 </label>
-                <select
+                <select id="dlg-berita-67"
                   value={newBerita.wilayah}
                   onChange={(e) => setNewBerita({ ...newBerita, wilayah: e.target.value })}
                   className="w-full min-h-[42px] px-3.5 py-2 text-sm rounded-lg bg-white border border-slate-300 text-[#0C2340] focus:border-[#0C2340] focus:outline-hidden"
@@ -3335,10 +3715,10 @@ export default function AdminDashboardClient() {
             {/* Tanggal Pelaksanaan & Penulis */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+                <label htmlFor="dlg-berita-68" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
                   Tanggal Kegiatan *
                 </label>
-                <input
+                <input id="dlg-berita-68"
                   type="text"
                   required
                   placeholder="Contoh: 15 Februari 2026"
@@ -3349,10 +3729,10 @@ export default function AdminDashboardClient() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+                <label htmlFor="dlg-berita-69" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
                   Penulis / Rilis Oleh
                 </label>
-                <input
+                <input id="dlg-berita-69"
                   type="text"
                   placeholder="Pengurus IKA UMS Jabodetabek"
                   value={newBerita.penulis}
@@ -3364,9 +3744,9 @@ export default function AdminDashboardClient() {
 
             {/* Unggah Foto Dokumentasi */}
             <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
-              <label className="block text-xs font-bold text-[#0C2340] uppercase">
+              <p className="block text-xs font-bold text-[#0C2340] uppercase">
                 Foto Dokumentasi / Cover Berita
-              </label>
+              </p>
 
               {newBerita.fotoUrl ? (
                 <div className="relative rounded-lg overflow-hidden border border-slate-300 aspect-[16/9] w-full max-h-56 bg-slate-900">
@@ -3446,6 +3826,7 @@ export default function AdminDashboardClient() {
 
                   <input
                     type="text"
+                    aria-label="Tautan URL foto dokumentasi"
                     placeholder="Atau masukkan tautan URL foto gambar di sini (https://... atau /images/...)"
                     value={newBerita.fotoUrl}
                     onChange={(e) => setNewBerita({ ...newBerita, fotoUrl: e.target.value })}
@@ -3457,6 +3838,7 @@ export default function AdminDashboardClient() {
               {/* Caption Foto */}
               <input
                 type="text"
+                aria-label="Keterangan foto"
                 placeholder="Keterangan foto / caption (contoh: Suasana temu alumni UMS di Tebet)"
                 value={newBerita.captionFoto}
                 onChange={(e) => setNewBerita({ ...newBerita, captionFoto: e.target.value })}
@@ -3466,10 +3848,10 @@ export default function AdminDashboardClient() {
 
             {/* Ringkasan Singkat */}
             <div>
-              <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+              <label htmlFor="dlg-berita-70" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
                 Ringkasan Singkat (Lead / Teaser) *
               </label>
-              <textarea
+              <textarea id="dlg-berita-70"
                 required
                 rows={2}
                 placeholder="Tulis 1-2 kalimat ringkasan yang menarik perhatian di kartu beranda..."
@@ -3481,10 +3863,10 @@ export default function AdminDashboardClient() {
 
             {/* Isi Konten Lengkap */}
             <div>
-              <label className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+              <label htmlFor="dlg-berita-71" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
                 Isi Konten &amp; Narasi Berita Lengkap
               </label>
-              <textarea
+              <textarea id="dlg-berita-71"
                 rows={6}
                 placeholder="Ceritakan detail kegiatan, testimoni peserta, hasil musyawarah, susunan acara, dsb..."
                 value={newBerita.konten}
@@ -3511,21 +3893,48 @@ export default function AdminDashboardClient() {
             <div className="flex justify-end gap-2.5 pt-4 border-t border-slate-200">
               <button
                 type="button"
-                onClick={() => setBeritaModalOpen(false)}
+                onClick={() => dialogChange(setBeritaModalOpen)(false)}
                 className="min-h-[44px] px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold border border-slate-300 hover:bg-slate-100 text-[#0C2340]"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] px-5 py-2 rounded-lg bg-[#0C2340] hover:bg-[#08182E] text-white text-xs sm:text-sm font-semibold"
+                disabled={isPending('save-berita')}
+                className="min-h-[44px] px-5 py-2 rounded-lg bg-[#0C2340] hover:bg-[#08182E] text-white text-xs sm:text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-60"
               >
-                Simpan &amp; Terbitkan Berita
+                {isPending('save-berita') ? 'Menyimpan...' : 'Simpan & Terbitkan Berita'}
               </button>
             </div>
           </form>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={confirmRequest !== null}
+        title={confirmRequest?.title ?? ''}
+        description={confirmRequest?.description ?? ''}
+        confirmLabel={confirmRequest?.confirmLabel ?? 'Hapus'}
+        pendingLabel={confirmRequest?.pendingLabel}
+        pending={confirmRequest ? isPending(confirmRequest.key) : false}
+        error={confirmError}
+        onConfirm={runConfirm}
+        onCancel={cancelConfirm}
+      />
+
+      <EmailLoginDialog
+        target={emailTarget}
+        saved={emailSaved}
+        pending={emailTarget ? isPending(`pendaftar:${emailTarget.id}`) : false}
+        error={emailError}
+        onSave={handleSetEmail}
+        onResend={handleResendFromEmailDialog}
+        onClose={closeEmailDialog}
+      />
+
+      <ManualLinkDialog target={manualLinkTarget} onClose={() => setManualLinkTarget(null)} />
+
+      <AdminToast toast={toast} onDismiss={dismissToast} />
 
       <Footer />
     </div>

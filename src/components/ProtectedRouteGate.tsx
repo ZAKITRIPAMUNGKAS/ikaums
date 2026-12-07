@@ -1,9 +1,8 @@
 import { Suspense } from 'react';
-import Link from 'next/link';
-import { ArrowRight, Lock, ShieldAlert, Users } from 'lucide-react';
+import { Lock, ShieldAlert, Users } from 'lucide-react';
+import { ProtectedPageActions } from '@/components/MembershipAction';
 import { Footer, Navbar } from '@/components/Navigation';
 import { getServerSession, type SessionRole } from '@/lib/server-auth';
-import { IS_DEMO_MODE } from '@/lib/config';
 
 export type ProtectedRouteVariant = 'admin' | 'member' | 'direktori';
 
@@ -22,19 +21,19 @@ const VARIANT_CONTENT: Record<
     eyebrow: 'Area Pengurus',
     title: 'Halaman ini khusus pengurus terverifikasi',
     description:
-      'Verifikasi pendaftar baru, jadwal kopdar wilayah, dan data anggota hanya dapat dibuka melalui sesi pengurus yang sah.',
+      'Gunakan akun pengurus individual untuk memeriksa pendaftaran dan mengelola agenda.',
     detail:
-      'Sesi pengurus belum aktif pada peramban ini. Data antrean dan rekap anggota tidak dikirim sebelum autentikasi sisi server terverifikasi.',
-    loginHref: '/masuk?next=/admin',
+      'Masukkan email yang sudah diberi akses oleh sekretariat.',
+    loginHref: '/masuk?role=admin&next=/admin',
     loginLabel: 'Masuk sebagai pengurus',
   },
   member: {
     eyebrow: 'Profil Anggota',
     title: 'Masuk dulu untuk membuka halaman anggota',
     description:
-      'Pengaturan tampil di Daftar Anggota, status keanggotaan, dan permintaan hapus data hanya tersedia untuk alumni yang sudah masuk.',
+      'Buka profil dan atur apakah datamu dapat dilihat di Direktori Anggota.',
     detail:
-      'Selama kamu belum masuk dengan sesi terverifikasi, data profil anggota tidak ditampilkan oleh server.',
+      'Sudah mendaftar tetapi belum disetujui? Tunggu konfirmasi atau hubungi pengurus. Tidak perlu mendaftar ulang.',
     loginHref: '/masuk?next=/app',
     loginLabel: 'Masuk ke akun anggota',
   },
@@ -92,20 +91,7 @@ export function ProtectedRouteGate({ variant }: ProtectedRouteGateProps) {
           </p>
 
           <div className="mt-6 flex flex-col sm:flex-row gap-3">
-            <Link
-              href={copy.loginHref}
-              className="inline-flex items-center justify-center gap-2 min-h-[48px] px-5 py-3 rounded-lg bg-[#0C2340] hover:bg-[#08182E] active:scale-[0.99] text-white text-base font-semibold transition-all duration-150"
-            >
-              <span>{copy.loginLabel}</span>
-              <ArrowRight className="w-4 h-4" aria-hidden="true" />
-            </Link>
-
-            <Link
-              href="/gabung"
-              className="inline-flex items-center justify-center min-h-[48px] px-5 py-3 rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] active:scale-[0.99] text-[#0C2340] text-base font-semibold transition-all duration-150"
-            >
-              Daftar jadi anggota
-            </Link>
+            <ProtectedPageActions loginHref={copy.loginHref} loginLabel={copy.loginLabel} />
           </div>
         </section>
       </main>
@@ -126,10 +112,8 @@ async function SessionGate({
   renderAuthorized,
 }: ServerProtectedRouteProps) {
   const session = await getServerSession();
-  const isAuthorized =
-    (IS_DEMO_MODE && (variant === 'member' || variant === 'direktori')) ||
-    (session !== null &&
-      (!requiredRole || session.role === requiredRole || session.role === 'admin'));
+  const isAuthorized = session !== null &&
+    (!requiredRole || session.role === requiredRole || (variant === 'direktori' && session.role === 'admin'));
 
   if (!isAuthorized) {
     return <ProtectedRouteGate variant={variant} />;
@@ -144,7 +128,14 @@ export function ServerProtectedRoute({
   renderAuthorized,
 }: ServerProtectedRouteProps) {
   return (
-    <Suspense fallback={<ProtectedRouteGate variant={variant} />}>
+    <Suspense fallback={
+      <div className="min-h-screen flex flex-col bg-slate-50">
+        <Navbar />
+        <main className="flex flex-1 items-center justify-center px-4 py-16">
+          <p role="status" className="text-base text-slate-600">Memeriksa akses…</p>
+        </main>
+      </div>
+    }>
       <SessionGate
         variant={variant}
         requiredRole={requiredRole}

@@ -1,7 +1,9 @@
-import fs from 'fs/promises';
-import path from 'path';
-import { getSupabaseServerClient } from './supabase';
-import { COMMUNITY_PLACEHOLDERS } from './config';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { cacheLife, cacheTag } from 'next/cache';
+import { getSupabaseAdminClient } from './supabase';
+import { COMMUNITY_PLACEHOLDERS, IS_DEMO_MODE } from './config';
 import { type LokerItem, DEFAULT_LOKERS } from '@/data/loker';
 
 export { type LokerItem, DEFAULT_LOKERS };
@@ -254,239 +256,339 @@ export const DEFAULT_BERITAS: BeritaItem[] = [
 
 const DATA_DIR = path.join(process.cwd(), '.data');
 const CMS_FILE = path.join(DATA_DIR, 'cms.json');
+const PUBLIC_TAG = 'public-community';
 
-async function ensureCmsFile(): Promise<CmsStoreData> {
+type DocumentKey = 'pengurus' | 'settings' | 'landing' | 'lokers' | 'beritas';
+type Documents = Omit<CmsStoreData, 'agendas'>;
+
+export class CmsConflictError extends Error {}
+export class CmsValidationError extends Error {}
+
+const DEFAULTS: CmsStoreData = {
+  agendas: DEFAULT_AGENDAS,
+  pengurus: DEFAULT_PENGURUS,
+  settings: DEFAULT_SETTINGS,
+  lokers: DEFAULT_LOKERS,
+  beritas: DEFAULT_BERITAS,
+  landing: DEFAULT_LANDING,
+};
+
+function withDefaults(partial: Partial<CmsStoreData>): CmsStoreData {
+  return {
+    agendas: Array.isArray(partial.agendas) ? partial.agendas : DEFAULTS.agendas,
+    pengurus: { ...DEFAULT_PENGURUS, ...(partial.pengurus ?? {}), korwil: { ...DEFAULT_PENGURUS.korwil, ...(partial.pengurus?.korwil ?? {}) } },
+    settings: { ...DEFAULT_SETTINGS, ...(partial.settings ?? {}) },
+    lokers: Array.isArray(partial.lokers) ? partial.lokers : DEFAULTS.lokers,
+    beritas: Array.isArray(partial.beritas) ? partial.beritas : DEFAULTS.beritas,
+    landing: { ...DEFAULT_LANDING, ...(partial.landing ?? {}) },
+  };
+}
+
+function requireClient() {
+  const client = getSupabaseAdminClient();
+  if (!client) throw new Error('Content storage is unavailable');
+  return client;
+}
+
+// ---- Demo-only local file (never used when NEXT_PUBLIC_DEMO_MODE is off) ----
+let localQueue = Promise.resolve();
+
+async function readLocal(): Promise<CmsStoreData> {
   try {
+    return withDefaults(JSON.parse(await fs.readFile(CMS_FILE, 'utf-8')));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return withDefaults({});
+    // A corrupt file is reported, never silently replaced with defaults.
+    throw new Error('Demo content storage is unreadable');
+  }
+}
+
+function mutateLocal<T>(mutate: (data: CmsStoreData) => T): Promise<T> {
+  const next = localQueue.then(async () => {
+    const data = await readLocal();
+    const value = mutate(data);
     await fs.mkdir(DATA_DIR, { recursive: true });
-    const raw = await fs.readFile(CMS_FILE, 'utf-8');
-    const parsed = JSON.parse(raw);
-    return {
-      agendas: Array.isArray(parsed.agendas) ? parsed.agendas : DEFAULT_AGENDAS,
-      pengurus: { ...DEFAULT_PENGURUS, ...(parsed.pengurus || {}) },
-      settings: { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) },
-      lokers: Array.isArray(parsed.lokers) ? parsed.lokers : DEFAULT_LOKERS,
-      beritas: Array.isArray(parsed.beritas) ? parsed.beritas : DEFAULT_BERITAS,
-      landing: {
-        ...DEFAULT_LANDING,
-        ...(parsed.landing || {}),
-        values: Array.isArray(parsed.landing?.values) ? parsed.landing.values : DEFAULT_LANDING.values,
-        cities: Array.isArray(parsed.landing?.cities) ? parsed.landing.cities : DEFAULT_LANDING.cities,
-        programs: Array.isArray(parsed.landing?.programs) ? parsed.landing.programs : DEFAULT_LANDING.programs,
-      },
-    };
-  } catch {
-    const initial: CmsStoreData = {
-      agendas: DEFAULT_AGENDAS,
-      pengurus: DEFAULT_PENGURUS,
-      settings: DEFAULT_SETTINGS,
-      lokers: DEFAULT_LOKERS,
-      beritas: DEFAULT_BERITAS,
-      landing: DEFAULT_LANDING,
-    };
+    const temporary = `${CMS_FILE}.${randomUUID()}.tmp`;
     try {
-      await fs.writeFile(CMS_FILE, JSON.stringify(initial, null, 2), 'utf-8');
-    } catch {
-      // Abaikan bila read-only di lingkungan serverless
+      await fs.writeFile(temporary, JSON.stringify(data, null, 2));
+      await fs.rename(temporary, CMS_FILE);
+    } finally {
+      await fs.rm(temporary, { force: true });
     }
-    return initial;
-  }
+    return value;
+  });
+  localQueue = next.then(() => undefined, () => undefined);
+  return next;
 }
 
-async function writeCmsFile(data: CmsStoreData): Promise<void> {
-  try {
-    await fs.mkdir(DATA_DIR, { recursive: true });
-    await fs.writeFile(CMS_FILE, JSON.stringify(data, null, 2), 'utf-8');
-  } catch {
-    // Abaikan bila di cloud tanpa disk persisten
-  }
+// ---- Supabase ----
+interface KegiatanRow {
+  id: string; judul: string; jenis: string; tanggal_wib: string; jam_wib: string | null;
+  wilayah: string; lokasi: string | null; lokasi_spesifik: string | null; kapasitas: number;
+  penanggung_jawab: string | null; created_at: string;
 }
 
+function agendaFromRow(row: KegiatanRow): AgendaItem {
+  return {
+    id: row.id, judul: row.judul, jenis: row.jenis, tanggalWIB: row.tanggal_wib,
+    jamWIB: row.jam_wib ?? undefined, wilayah: row.wilayah,
+    lokasi: row.lokasi || row.lokasi_spesifik || '', kapasitas: row.kapasitas,
+    penanggungJawab: row.penanggung_jawab ?? undefined, createdAt: row.created_at,
+  };
+}
+
+async function readRemote(): Promise<{ data: CmsStoreData; versions: Partial<Record<DocumentKey, number>> }> {
+  const client = requireClient();
+  const [documents, kegiatan] = await Promise.all([
+    client.from('portal_cms_documents').select('key,value,version'),
+    client.from('kegiatan').select('*').order('created_at', { ascending: false }),
+  ]);
+  if (documents.error || !documents.data || kegiatan.error || !kegiatan.data) {
+    throw new Error('Unable to read content');
+  }
+  const partial: Partial<CmsStoreData> = { agendas: (kegiatan.data as KegiatanRow[]).map(agendaFromRow) };
+  const versions: Partial<Record<DocumentKey, number>> = {};
+  for (const row of documents.data as Array<{ key: DocumentKey; value: never; version: number }>) {
+    partial[row.key] = row.value;
+    versions[row.key] = row.version;
+  }
+  return { data: withDefaults(partial), versions };
+}
+
+/** Strict read for pengurus: storage failures surface as errors. */
 export async function getCmsData(): Promise<CmsStoreData> {
-  const supabase = getSupabaseServerClient();
-  const fileData = await ensureCmsFile();
-
-  if (supabase) {
-    try {
-      // Ambil kegiatan dari Supabase
-      const { data: dbKegiatan } = await supabase
-        .from('kegiatan')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-      if (dbKegiatan && dbKegiatan.length > 0) {
-        fileData.agendas = dbKegiatan.map((k) => ({
-          id: k.id,
-          judul: k.judul,
-          jenis: k.jenis,
-          tanggalWIB: k.tanggal_wib,
-          jamWIB: k.jam_wib || undefined,
-          wilayah: k.wilayah,
-          lokasi: k.lokasi || k.lokasi_spesifik || 'Lokasi Jabodetabek',
-          kapasitas: k.kapasitas,
-          penanggungJawab: k.penanggung_jawab || undefined,
-          createdAt: k.created_at,
-        }));
-      }
-    } catch {
-      // Fallback data file
-    }
-  }
-
-  return fileData;
+  return IS_DEMO_MODE ? readLocal() : (await readRemote()).data;
 }
 
-export async function saveAgendaItem(agenda: Omit<AgendaItem, 'id' | 'createdAt'> & { id?: string }): Promise<AgendaItem> {
-  const data = await getCmsData();
-  const id = agenda.id || `ag-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
-  const newAgenda: AgendaItem = {
-    ...agenda,
-    id,
+/**
+ * Cached read for public pages. Falls back to the editorial defaults when storage is
+ * unavailable so pages still prerender; it never writes.
+ */
+export async function getPublicCmsData(): Promise<CmsStoreData> {
+  'use cache';
+  cacheTag(PUBLIC_TAG);
+  cacheLife('minutes');
+  try {
+    return await getCmsData();
+  } catch {
+    return withDefaults({});
+  }
+}
+
+async function writeDocument<K extends DocumentKey>(
+  key: K, actor: string, update: (current: Documents[K]) => Documents[K]
+): Promise<Documents[K]> {
+  if (IS_DEMO_MODE) {
+    return mutateLocal((data) => {
+      const value = update(data[key]);
+      Object.assign(data, { [key]: value });
+      return value;
+    });
+  }
+  const client = requireClient();
+  const { data, versions } = await readRemote();
+  const value = update(data[key]);
+  const version = versions[key];
+  const result = version === undefined
+    ? await client.from('portal_cms_documents').insert({ key, value, version: 1, updated_by: actor }).select('key')
+    : await client.from('portal_cms_documents')
+      .update({ value, version: version + 1, updated_by: actor, updated_at: new Date().toISOString() })
+      .eq('key', key).eq('version', version).select('key');
+  if (result.error?.code === '23505') throw new CmsConflictError();
+  if (result.error) throw new Error('Unable to save content');
+  if (!result.data?.length) throw new CmsConflictError();
+  return value;
+}
+
+/** Replaces by id while keeping the original creation date, or prepends a new item. */
+function upsertById<T extends { id: string; createdAt: string }>(list: T[], item: T): T[] {
+  return list.some((entry) => entry.id === item.id)
+    ? list.map((entry) => (entry.id === item.id ? { ...item, createdAt: entry.createdAt } : entry))
+    : [item, ...list];
+}
+
+function requireRemoved<T extends { id: string }>(list: T[], id: string): T[] {
+  const next = list.filter((entry) => entry.id !== id);
+  if (next.length === list.length) throw new CmsValidationError('Konten tidak ditemukan.');
+  return next;
+}
+
+// ---- Validation ----
+function plainObject(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new CmsValidationError('Format konten tidak valid.');
+  return value as Record<string, unknown>;
+}
+
+function text(record: Record<string, unknown>, key: string, max: number, required = false): string {
+  const value = record[key];
+  if (value === undefined || value === null || value === '') {
+    if (required) throw new CmsValidationError(`Kolom ${key} wajib diisi.`);
+    return '';
+  }
+  if (typeof value !== 'string' || value.length > max) throw new CmsValidationError(`Kolom ${key} tidak valid.`);
+  return value.trim();
+}
+
+function optionalText(record: Record<string, unknown>, key: string, max: number) {
+  return text(record, key, max) || undefined;
+}
+
+function contentId(record: Record<string, unknown>, prefix: string) {
+  const id = record.id;
+  if (id === undefined || id === '') return `${prefix}-${randomUUID()}`;
+  if (typeof id !== 'string' || !/^[\w-]{1,100}$/.test(id)) throw new CmsValidationError('ID konten tidak valid.');
+  return id;
+}
+
+function stringRecord<T>(value: unknown, template: T, max = 2000): T {
+  const record = plainObject(value);
+  const result = { ...template } as Record<string, unknown>;
+  for (const key of Object.keys(template as object)) {
+    if (typeof (template as Record<string, unknown>)[key] === 'string') result[key] = text(record, key, max);
+  }
+  return result as T;
+}
+
+// ---- Mutations ----
+export async function saveAgendaItem(input: unknown, actor: string): Promise<AgendaItem> {
+  const record = plainObject(input);
+  const kapasitas = Number(record.kapasitas ?? 50);
+  if (!Number.isInteger(kapasitas) || kapasitas < 1 || kapasitas > 10000) throw new CmsValidationError('Kapasitas tidak valid.');
+  const agenda: AgendaItem = {
+    id: contentId(record, 'ag'),
+    judul: text(record, 'judul', 160, true),
+    jenis: text(record, 'jenis', 80, true),
+    tanggalWIB: text(record, 'tanggalWIB', 80, true),
+    jamWIB: optionalText(record, 'jamWIB', 40),
+    wilayah: text(record, 'wilayah', 80, true),
+    lokasi: text(record, 'lokasi', 240, true),
+    kapasitas,
+    penanggungJawab: optionalText(record, 'penanggungJawab', 120),
     createdAt: new Date().toISOString(),
   };
+  if (IS_DEMO_MODE) return mutateLocal((data) => { data.agendas = upsertById(data.agendas, agenda); return agenda; });
+  const { data, error } = await requireClient().from('kegiatan').upsert({
+    id: agenda.id, judul: agenda.judul, slug: agenda.id, jenis: agenda.jenis,
+    tanggal_wib: agenda.tanggalWIB, jam_wib: agenda.jamWIB ?? null, wilayah: agenda.wilayah,
+    lokasi: agenda.lokasi, kapasitas: agenda.kapasitas, penanggung_jawab: agenda.penanggungJawab ?? null,
+    updated_by: actor,
+  }).select('*').single();
+  if (error || !data) throw new Error('Unable to save agenda');
+  return agendaFromRow(data as KegiatanRow);
+}
 
-  const existingIdx = data.agendas.findIndex((a) => a.id === id);
-  if (existingIdx !== -1) {
-    data.agendas[existingIdx] = newAgenda;
-  } else {
-    data.agendas.unshift(newAgenda);
+export async function deleteAgendaItem(id: string, actor: string): Promise<boolean> {
+  if (IS_DEMO_MODE) {
+    return mutateLocal((data) => {
+      const before = data.agendas.length;
+      data.agendas = data.agendas.filter((agenda) => agenda.id !== id);
+      return data.agendas.length < before;
+    });
   }
+  const { data, error } = await requireClient().rpc('portal_delete_kegiatan', { p_id: id, p_actor: actor });
+  if (error) throw new Error('Unable to delete agenda');
+  return data === true;
+}
 
-  await writeCmsFile(data);
+export async function savePengurusData(input: unknown, actor: string): Promise<PengurusData> {
+  const record = plainObject(input);
+  const pengurus = stringRecord(record, { ...DEFAULT_PENGURUS, korwil: undefined } as unknown as PengurusData, 160);
+  const korwil = plainObject(record.korwil ?? {});
+  pengurus.korwil = Object.fromEntries(Object.keys(DEFAULT_PENGURUS.korwil).map((wilayah) => {
+    const entry = korwil[wilayah] === undefined ? DEFAULT_PENGURUS.korwil[wilayah] : korwil[wilayah];
+    return [wilayah, stringRecord(entry, DEFAULT_PENGURUS.korwil[wilayah], 160)];
+  }));
+  return writeDocument('pengurus', actor, () => pengurus);
+}
 
-  // Sync ke Supabase bila terhubung
-  const supabase = getSupabaseServerClient();
-  if (supabase) {
-    try {
-      await supabase.from('kegiatan').upsert({
-        id: newAgenda.id,
-        judul: newAgenda.judul,
-        slug: newAgenda.judul.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 50),
-        jenis: newAgenda.jenis,
-        tanggal_wib: newAgenda.tanggalWIB,
-        jam_wib: newAgenda.jamWIB || null,
-        wilayah: newAgenda.wilayah,
-        lokasi: newAgenda.lokasi,
-        kapasitas: newAgenda.kapasitas,
-      });
-    } catch {
-      // Abaikan kegagalan supabase
+export async function saveKomunitasSettings(input: unknown, actor: string): Promise<KomunitasSettings> {
+  const settings = stringRecord(input, DEFAULT_SETTINGS, 500);
+  return writeDocument('settings', actor, () => settings);
+}
+
+export async function saveLandingContent(input: unknown, actor: string): Promise<LandingContent> {
+  const record = plainObject(input);
+  const landing = stringRecord(record, DEFAULT_LANDING, 1000);
+  const list = <T>(key: 'values' | 'cities' | 'programs', template: T, max: number): T[] => {
+    const value = record[key];
+    if (!Array.isArray(value) || value.length > max) throw new CmsValidationError(`Daftar ${key} tidak valid.`);
+    return value.map((entry) => stringRecord(entry, template, 500));
+  };
+  landing.values = list('values', { judul: '', isi: '' }, 12);
+  landing.cities = list('cities', { nama: '', jumlah: '' }, 20);
+  landing.programs = list('programs', { judul: '', deskripsi: '', href: '' }, 12);
+  for (const program of landing.programs) {
+    if (program.href && !/^(\/(?![/\\])|#[\w-]+$)/.test(program.href)) {
+      throw new CmsValidationError('Tautan program harus berupa halaman internal atau bagian halaman (#).');
     }
   }
-
-  return newAgenda;
+  return writeDocument('landing', actor, () => landing);
 }
 
-export async function deleteAgendaItem(id: string): Promise<boolean> {
-  const data = await getCmsData();
-  data.agendas = data.agendas.filter((a) => a.id !== id);
-  await writeCmsFile(data);
-
-  const supabase = getSupabaseServerClient();
-  if (supabase) {
-    try {
-      await supabase.from('kegiatan').delete().eq('id', id);
-    } catch {
-      // Abaikan
-    }
+export async function saveLokerItem(input: unknown, actor: string): Promise<LokerItem> {
+  const record = plainObject(input);
+  const kualifikasi = record.kualifikasi;
+  if (!Array.isArray(kualifikasi) || kualifikasi.length > 30 || kualifikasi.some((item) => typeof item !== 'string' || item.length > 300)) {
+    throw new CmsValidationError('Kualifikasi tidak valid.');
   }
-
-  return true;
-}
-
-export async function savePengurusData(pengurus: PengurusData): Promise<PengurusData> {
-  const data = await getCmsData();
-  data.pengurus = pengurus;
-  await writeCmsFile(data);
-  return data.pengurus;
-}
-
-export async function saveKomunitasSettings(settings: KomunitasSettings): Promise<KomunitasSettings> {
-  const data = await getCmsData();
-  data.settings = settings;
-  await writeCmsFile(data);
-  return data.settings;
-}
-
-export async function saveLokerItem(loker: Omit<LokerItem, 'id' | 'createdAt'> & { id?: string }): Promise<LokerItem> {
-  const data = await getCmsData();
-  const id = loker.id || `loker-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
-  const newLoker: LokerItem = {
-    ...loker,
-    id,
+  const tipeKerja = text(record, 'tipeKerja', 40, true);
+  const sistemKerja = text(record, 'sistemKerja', 40, true);
+  const status = text(record, 'status', 10, true);
+  if (!['Penuh Waktu', 'Paruh Waktu', 'Magang', 'Kontrak'].includes(tipeKerja) ||
+      !['On-site', 'Hybrid', 'Remote'].includes(sistemKerja) || !['Aktif', 'Tutup'].includes(status)) {
+    throw new CmsValidationError('Jenis, sistem, atau status lowongan tidak valid.');
+  }
+  const linkLamar = optionalText(record, 'linkLamar', 500);
+  if (linkLamar && !/^https:\/\//.test(linkLamar)) throw new CmsValidationError('Tautan lamaran harus memakai https://.');
+  const loker: LokerItem = {
+    id: contentId(record, 'loker'),
+    posisi: text(record, 'posisi', 160, true),
+    perusahaan: text(record, 'perusahaan', 160, true),
+    industri: text(record, 'industri', 160),
+    wilayah: text(record, 'wilayah', 80, true),
+    tipeKerja: tipeKerja as LokerItem['tipeKerja'],
+    sistemKerja: sistemKerja as LokerItem['sistemKerja'],
+    gajiPerkiraan: optionalText(record, 'gajiPerkiraan', 120),
+    alumniRujukan: optionalText(record, 'alumniRujukan', 160),
+    kualifikasi: kualifikasi.map((item: string) => item.trim()).filter(Boolean),
+    deskripsi: text(record, 'deskripsi', 4000, true),
+    kontakLamar: text(record, 'kontakLamar', 200, true),
+    linkLamar,
+    status: status as LokerItem['status'],
     createdAt: new Date().toISOString(),
   };
-
-  if (!Array.isArray(data.lokers)) {
-    data.lokers = [];
-  }
-
-  const existingIdx = data.lokers.findIndex((l) => l.id === id);
-  if (existingIdx !== -1) {
-    data.lokers[existingIdx] = newLoker;
-  } else {
-    data.lokers.unshift(newLoker);
-  }
-
-  await writeCmsFile(data);
-  return newLoker;
+  const saved = await writeDocument('lokers', actor, (current) => upsertById(current, loker));
+  return saved.find((entry) => entry.id === loker.id) ?? loker;
 }
 
-export async function saveLandingContent(landing: LandingContent): Promise<LandingContent> {
-  const data = await getCmsData();
-  data.landing = landing;
-  await writeCmsFile(data);
-  return data.landing;
+export async function deleteLokerItem(id: string, actor: string): Promise<void> {
+  await writeDocument('lokers', actor, (current) => requireRemoved(current, id));
 }
 
-export async function deleteLokerItem(id: string): Promise<boolean> {
-  const data = await getCmsData();
-  if (Array.isArray(data.lokers)) {
-    data.lokers = data.lokers.filter((l) => l.id !== id);
-    await writeCmsFile(data);
-  }
-  return true;
-}
-
-export async function saveBeritaItem(
-  berita: Omit<BeritaItem, 'id' | 'createdAt'> & { id?: string }
-): Promise<BeritaItem> {
-  const data = await getCmsData();
-  const id = berita.id || `berita-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-  const slug =
-    berita.slug ||
-    berita.judul
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/(^-|-$)/g, '')
-      .slice(0, 70);
-
-  const newBerita: BeritaItem = {
-    ...berita,
-    id,
-    slug,
+export async function saveBeritaItem(input: unknown, actor: string): Promise<BeritaItem> {
+  const record = plainObject(input);
+  const judul = text(record, 'judul', 200, true);
+  const fotoUrl = optionalText(record, 'fotoUrl', 2000);
+  if (fotoUrl && !/^(https:\/\/|\/(?!\/))/.test(fotoUrl)) throw new CmsValidationError('Foto harus berupa tautan https:// atau berkas situs.');
+  const berita: BeritaItem = {
+    id: contentId(record, 'berita'),
+    judul,
+    slug: (optionalText(record, 'slug', 100) ?? judul).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '').slice(0, 80),
+    kategori: text(record, 'kategori', 80, true),
+    tanggal: text(record, 'tanggal', 80, true),
+    wilayah: optionalText(record, 'wilayah', 80),
+    ringkasan: text(record, 'ringkasan', 600, true),
+    konten: text(record, 'konten', 20000, true),
+    fotoUrl,
+    captionFoto: optionalText(record, 'captionFoto', 300),
+    penulis: optionalText(record, 'penulis', 120),
+    published: record.published === true,
     createdAt: new Date().toISOString(),
   };
-
-  if (!Array.isArray(data.beritas)) {
-    data.beritas = [];
-  }
-
-  const existingIdx = data.beritas.findIndex((b) => b.id === id);
-  if (existingIdx !== -1) {
-    data.beritas[existingIdx] = newBerita;
-  } else {
-    data.beritas.unshift(newBerita);
-  }
-
-  await writeCmsFile(data);
-  return newBerita;
+  const saved = await writeDocument('beritas', actor, (current) => upsertById(current, berita));
+  return saved.find((entry) => entry.id === berita.id) ?? berita;
 }
 
-export async function deleteBeritaItem(id: string): Promise<boolean> {
-  const data = await getCmsData();
-  if (Array.isArray(data.beritas)) {
-    data.beritas = data.beritas.filter((b) => b.id !== id);
-    await writeCmsFile(data);
-  }
-  return true;
+export async function deleteBeritaItem(id: string, actor: string): Promise<void> {
+  await writeDocument('beritas', actor, (current) => requireRemoved(current, id));
 }

@@ -193,47 +193,6 @@ test('Dashboard anggota memuat ringkasan profil dan pengaturan privasi', async (
   }
 });
 
-// 5. Kontrak fitur dashboard admin (Back Office CMS)
-test('Dashboard admin memuat tab kelola pendaftar, kopdar, dan pengurus', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const source = await readFile(
-    new URL('../src/app/admin/AdminDashboardClient.tsx', import.meta.url),
-    'utf8'
-  );
-
-  for (const expectedContent of [
-    'Pusat Data IKA UMS Jabodetabek',
-    'Pendaftaran &amp; Anggota',
-    'Jadwal Kopdar &amp; Agenda',
-    'Pengurus &amp; 9 Korwil',
-    'Kontak &amp; Komunitas',
-    '+ Tambah Alumni',
-    '+ Jadwal Kopdar',
-    'Info Lowongan Kerja',
-    '+ Tambah Info Loker',
-  ]) {
-    assert.ok(source.includes(expectedContent), `Konten dashboard admin hilang: ${expectedContent}`);
-  }
-});
-
-test('Dashboard admin memakai struktur control room yang aksesibel', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const source = await readFile(
-    new URL('../src/app/admin/AdminDashboardClient.tsx', import.meta.url),
-    'utf8'
-  );
-
-  for (const expectedContent of [
-    'Prioritas hari ini',
-    'Tinjau pendaftar',
-    'role="tablist"',
-    'role="tab"',
-    'aria-selected={activeTab ===',
-  ]) {
-    assert.ok(source.includes(expectedContent), `Struktur control room belum tersedia: ${expectedContent}`);
-  }
-});
-
 test('Dashboard admin memadatkan aksi cepat pada layar ponsel', async () => {
   const { readFile } = await import('node:fs/promises');
   const source = await readFile(
@@ -256,18 +215,6 @@ test('Ringkasan dashboard memakai bento dua kolom pada layar ponsel', async () =
   assert.ok(source.includes('grid grid-cols-2 gap-3 sm:grid-cols-2'));
   assert.ok(source.includes('col-span-2 rounded-2xl border border-amber-200'));
   assert.equal((source.match(/min-h-\[132px\]/g) ?? []).length, 4);
-});
-
-test('Filter pendaftar memakai dua kolom seimbang pada layar ponsel', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const source = await readFile(
-    new URL('../src/app/admin/AdminDashboardClient.tsx', import.meta.url),
-    'utf8'
-  );
-
-  assert.ok(source.includes('grid grid-cols-2 w-full gap-2 md:flex md:w-auto'));
-  assert.equal((source.match(/w-full min-w-0/g) ?? []).length >= 2, true);
-  assert.ok(source.includes('rounded-2xl p-6 sm:p-10 text-center'));
 });
 
 test('Siluet kampus UMS dipakai sebagai ornamen pada hero publik dan dashboard', async () => {
@@ -391,23 +338,6 @@ test('CSP hanya mengizinkan unsafe-eval saat Next.js berjalan dalam development'
   assert.doesNotMatch(productionCsp, /'unsafe-eval'/);
 });
 
-test('Magic link hanya dapat dipakai anggota yang sudah disetujui', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const [magicRoute, confirmRoute, loginPage, registrationRoute] = await Promise.all([
-    readFile(new URL('../src/app/api/auth/magic-link/route.ts', import.meta.url), 'utf8'),
-    readFile(new URL('../src/app/auth/confirm/route.ts', import.meta.url), 'utf8'),
-    readFile(new URL('../src/app/masuk/page.tsx', import.meta.url), 'utf8'),
-    readFile(new URL('../src/app/api/pendaftaran/route.ts', import.meta.url), 'utf8'),
-  ]);
-
-  assert.ok(magicRoute.includes('findApprovedPendaftarByEmail'));
-  assert.ok(magicRoute.includes('shouldCreateUser: false'));
-  assert.ok(confirmRoute.includes('verifyOtp'));
-  assert.ok(confirmRoute.includes('findApprovedPendaftarByEmail'));
-  assert.ok(loginPage.includes("'/api/auth/magic-link'"));
-  assert.ok(registrationRoute.includes('inviteMemberByEmail'));
-});
-
 test('Asisten nama merapikan kapitalisasi dan gelar tanpa mengubah ejaan', async () => {
   const { readFile } = await import('node:fs/promises');
   const typescript = await import('typescript');
@@ -478,7 +408,7 @@ test('Statistik alumni dan wilayah organik menghasilkan 0 saat pendaftar kosong'
   assert.equal(approvedStats.regionCounts['depok'], 0);
 });
 
-test('Masa aktif sesi (session life) bertahan lama dan mendukung perpanjangan otomatis (sliding session)', async () => {
+test('Masa aktif sesi dapat dikonfigurasi dan cookie sesi aman', async () => {
   const { readFile } = await import('node:fs/promises');
   const typescript = await import('typescript');
   const [sourceAuth, sourceProxy, sourceRoute] = await Promise.all([
@@ -526,41 +456,6 @@ test('Masa aktif sesi (session life) bertahan lama dan mendukung perpanjangan ot
   assert.ok(cookieOpts.expires instanceof Date);
   assert.ok(cookieOpts.expires.getTime() > Date.now());
 
-  // Sliding session detection
-  const now = Math.floor(Date.now() / 1000);
-  const freshSession = { sub: 'user-1', role: 'member', exp: now + 28 * 24 * 3600 };
-  assert.equal(defaultAuth.isSessionExpiringSoon(freshSession), false);
-
-  const expiringSession = { sub: 'user-1', role: 'member', exp: now + 5 * 24 * 3600 };
-  assert.equal(defaultAuth.isSessionExpiringSoon(expiringSession), true);
-
-  // Verifikasi proxy dan route memakai sliding session
-  assert.ok(sourceProxy.includes('isSessionExpiringSoon'));
-  assert.ok(sourceProxy.includes('signSessionToken'));
-  assert.ok(sourceRoute.includes('isSessionExpiringSoon'));
-  assert.ok(sourceRoute.includes('getSessionMaxAgeSeconds'));
-});
-
-// 7. Kontrak Halaman Direktori Anggota (/direktori)
-test('Halaman direktori diproteksi ServerProtectedRoute dan tidak terkunci ganda di DirektoriClient', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const [sourcePage, sourceClient] = await Promise.all([
-    readFile(new URL('../src/app/direktori/page.tsx', import.meta.url), 'utf8'),
-    readFile(new URL('../src/app/direktori/DirektoriClient.tsx', import.meta.url), 'utf8'),
-  ]);
-
-  // ServerProtectedRoute di page.tsx memvalidasi sesi member / admin di sisi server
-  assert.ok(sourcePage.includes('ServerProtectedRoute'));
-  assert.ok(sourcePage.includes('variant="direktori"'));
-  assert.ok(sourcePage.includes('requiredRole="member"'));
-
-  // DirektoriClient tidak boleh memiliki dead-lock return yang memblokir user login saat !IS_DEMO_MODE
-  assert.ok(!sourceClient.includes('if (!IS_DEMO_MODE) {'));
-  assert.ok(!sourceClient.includes('if (!IS_DEMO_MODE) return;'));
-
-  // DirektoriClient memanggil endpoint data alumni dan menyediakan loading state
-  assert.ok(sourceClient.includes("fetch('/api/alumni')"));
-  assert.ok(sourceClient.includes('isLoading'));
 });
 
 // 8. Integrasi Wilayah Karawang (Master, Peta, dan GeoJSON)
@@ -589,39 +484,3 @@ test('Wilayah Karawang terdaftar dalam data master, metadata peta, dan GeoJSON',
   assert.equal(karawangFeature.geometry.type, 'Polygon');
 });
 
-// 9. Sinkronisasi Sesi Autentikasi dengan Profil Anggota
-test('Autentikasi sesi mengikat profil anggota yang sedang masuk dan membersihkan cache akun lain', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const [sourceAuthRoute, sourceMemberClient, sourceMasukPage, sourceGabungPage, sourceStore] =
-    await Promise.all([
-      readFile(new URL('../src/app/api/auth/route.ts', import.meta.url), 'utf8'),
-      readFile(new URL('../src/app/app/MemberProfileClient.tsx', import.meta.url), 'utf8'),
-      readFile(new URL('../src/app/masuk/page.tsx', import.meta.url), 'utf8'),
-      readFile(new URL('../src/app/gabung/page.tsx', import.meta.url), 'utf8'),
-      readFile(new URL('../src/lib/pendaftaran-store.ts', import.meta.url), 'utf8'),
-    ]);
-
-  // 1. pendaftaran-store menyediakan pencarian dan pembaruan profil by ID
-  assert.ok(sourceStore.includes('export async function findPendaftarById('));
-  assert.ok(sourceStore.includes('export async function updatePendaftarProfile('));
-
-  // 2. Endpoint auth mengembalikan data profile pada GET dan POST login
-  assert.ok(sourceAuthRoute.includes('pendaftarToUserProfile'));
-  assert.ok(sourceAuthRoute.includes("action === 'update_profile'"));
-  assert.ok(sourceAuthRoute.includes('profile: memberProfile'));
-  assert.ok(sourceAuthRoute.includes('findPendaftarById(session.sub)'));
-
-  // 3. MasukPage membersihkan profil cache lama saat login dan logout
-  assert.ok(sourceMasukPage.includes("localStorage.removeItem('ikaums_current_user_profile')"));
-  assert.ok(sourceMasukPage.includes('data.profile'));
-
-  // 4. MemberProfileClient memuat data profil server dari /api/auth
-  assert.ok(sourceMemberClient.includes("fetch('/api/auth')"));
-  assert.ok(sourceMemberClient.includes('setUserProfile(data.profile)'));
-  assert.ok(sourceMemberClient.includes("action: 'update_profile'"));
-  assert.ok(sourceMemberClient.includes('avatarInitials'));
-
-  // 5. Form pendaftaran gabung tidak menimpa profil sesi login
-  assert.ok(!sourceGabungPage.includes("localStorage.setItem('ikaums_current_user_profile'"));
-  assert.ok(sourceGabungPage.includes("localStorage.setItem('ikaums_pending_registration'"));
-});

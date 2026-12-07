@@ -1,4 +1,7 @@
 import type { Metadata } from 'next';
+import { Suspense, type ReactNode } from 'react';
+import { redirect } from 'next/navigation';
+import { getSessionDashboard } from '@/lib/server-auth';
 
 export const metadata: Metadata = {
   title: 'Daftar Jadi Anggota | IKA UMS Wilayah Jabodetabek',
@@ -17,10 +20,16 @@ export const metadata: Metadata = {
   },
 };
 
+async function GuestRegistration({ children }: { children: ReactNode }) {
+  const dashboard = await getSessionDashboard();
+  if (dashboard) redirect(dashboard);
+  return children;
+}
+
 export default function GabungLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  return children;
+  return <Suspense fallback={null}><GuestRegistration>{children}</GuestRegistration></Suspense>;
 }

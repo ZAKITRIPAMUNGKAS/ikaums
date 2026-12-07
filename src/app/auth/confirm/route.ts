@@ -1,45 +1,52 @@
-import { type EmailOtpType } from '@supabase/supabase-js';
 import { NextRequest, NextResponse } from 'next/server';
 import { findApprovedPendaftarByEmail } from '@/lib/pendaftaran-store';
-import { signSessionToken, getSessionCookieOptions } from '@/lib/server-auth';
-import { getSupabaseAuthClient } from '@/lib/supabase';
-
-function loginRedirect(request: NextRequest, error?: string): NextResponse {
-  const url = new URL('/masuk', request.url);
-  if (error) url.searchParams.set('error', error);
-  return NextResponse.redirect(url);
-}
+import { createPortalSession } from '@/lib/server-auth';
+import { loginDestination } from '@/lib/login-destination';
+import { getSupabaseAdminClient, getSupabaseAuthClient } from '@/lib/supabase';
+import { IS_DEMO_MODE } from '@/lib/config';
 
 export async function GET(request: NextRequest) {
-  const tokenHash = request.nextUrl.searchParams.get('token_hash');
-  const rawType = request.nextUrl.searchParams.get('type');
-  const type: EmailOtpType | null = rawType === 'email' || rawType === 'invite' ? rawType : null;
-  const supabase = getSupabaseAuthClient();
+  const params = request.nextUrl.searchParams;
+  const tokenHash = params.get('token_hash');
+  const type = params.get('type');
+  const role = params.get('role') === 'admin' ? 'admin' : 'member';
+  const destination = loginDestination(role, params.get('next'));
+  // Email links point at APP_URL; redirect there so the session cookie and the next page share one host.
+  const origin = process.env.APP_URL || request.url;
+  const loginError = (code: 'invalid' | 'expired' | 'access' | 'unavailable') => {
+    const url = new URL('/masuk', origin);
+    if (role === 'admin') url.searchParams.set('role', 'admin');
+    url.searchParams.set('next', destination);
+    url.searchParams.set('error', code);
+    return NextResponse.redirect(url, { headers: { 'Cache-Control': 'no-store' } });
+  };
+  if (!tokenHash || tokenHash.length > 512 || (type !== 'email' && type !== 'invite')) return loginError('invalid');
 
-  if (!tokenHash || !type || !supabase) {
-    return loginRedirect(request, 'Tautan masuk tidak valid atau layanan belum siap.');
+  const auth = getSupabaseAuthClient();
+  const db = getSupabaseAdminClient();
+  if (IS_DEMO_MODE || !auth || !db) return loginError('unavailable');
+  try {
+    const { data, error } = await auth.auth.verifyOtp({ token_hash: tokenHash, type });
+    const user = data.user;
+    if (error || !user?.email || !user.email_confirmed_at) return loginError('expired');
+
+    let subject: string;
+    if (role === 'admin') {
+      const admin = await db.from('portal_admins').select('user_id').eq('user_id', user.id).maybeSingle();
+      if (admin.error) return loginError('unavailable');
+      if (!admin.data) return loginError('access');
+      subject = user.id;
+    } else {
+      const member = await findApprovedPendaftarByEmail(user.email.toLowerCase());
+      if (!member) return loginError('access');
+      subject = member.id;
+    }
+    const cookie = await createPortalSession(user.id, subject, role);
+    if (!cookie) return loginError('unavailable');
+    const response = NextResponse.redirect(new URL(destination, origin), { headers: { 'Cache-Control': 'no-store' } });
+    response.cookies.set(cookie);
+    return response;
+  } catch {
+    return loginError('unavailable');
   }
-
-  const { data, error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type });
-  const email = data.user?.email;
-  if (error || !email) {
-    return loginRedirect(request, 'Tautan masuk kedaluwarsa atau sudah digunakan.');
-  }
-
-  const member = await findApprovedPendaftarByEmail(email);
-  if (!member) {
-    return loginRedirect(request, 'Email ini belum memiliki akses anggota.');
-  }
-
-  const token = await signSessionToken({ sub: member.id, role: 'member' });
-  if (!token) {
-    return loginRedirect(request, 'Sesi masuk belum dapat dibuat.');
-  }
-
-  const response = NextResponse.redirect(new URL('/app', request.url));
-  response.cookies.set({
-    ...getSessionCookieOptions(),
-    value: token,
-  });
-  return response;
 }

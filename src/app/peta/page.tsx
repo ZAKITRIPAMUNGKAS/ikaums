@@ -1,8 +1,8 @@
 import React, { Suspense } from 'react';
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { connection } from 'next/server';
 import { Navbar, Footer } from '@/components/Navigation';
+import { RegistrationLink } from '@/components/MembershipAction';
 import { PatternSection } from '@/components/PatternSection';
 import { MapInteractiveSection } from '@/components/MapInteractiveSection';
 import { IS_DEMO_MODE, DEMO_BADGE_LABEL } from '@/lib/config';
@@ -16,7 +16,6 @@ export const metadata: Metadata = {
 };
 
 async function PetaContent() {
-  await connection();
   const stats = await getCommunityStats();
 
   return (
@@ -81,13 +80,12 @@ async function PetaContent() {
                     <strong className="text-[#0C2340]">{stats.totalMentor}</strong> mentor
                   </span>
                 </div>
-                <Link
-                  href="/gabung"
+                <RegistrationLink
+                  label="Daftar jadi anggota"
                   className="inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 rounded-lg bg-[#0C2340] hover:bg-[#16325C] text-white text-sm font-semibold transition-colors ml-2"
                 >
-                  Daftar jadi anggota
-                  <ArrowRight className="w-4 h-4 text-[#F59E0B]" />
-                </Link>
+                  <ArrowRight className="w-4 h-4 text-[#F59E0B]" aria-hidden="true" />
+                </RegistrationLink>
               </div>
             </div>
           </div>

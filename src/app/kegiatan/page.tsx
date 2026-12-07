@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { Navbar, Footer } from '@/components/Navigation';
+import { RegistrationLink } from '@/components/MembershipAction';
 import { PatternSection } from '@/components/PatternSection';
 import type { AgendaItem, BeritaItem } from '@/lib/cms-store';
 import {
@@ -234,13 +235,12 @@ export default function KegiatanPage() {
                     Kopdar perdana telah berhasil terlaksana. Jadwal kopdar berkala berikutnya sedang disusun oleh koordinator 9 wilayah Jabodetabek.
                   </p>
                   <div className="pt-2">
-                    <Link
-                      href="/gabung"
+                    <RegistrationLink
+                      label="Daftar Jadi Anggota untuk Dikabari"
                       className="inline-flex min-h-[44px] items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0C2340] hover:bg-[#16325C] text-white text-sm font-semibold transition-colors"
                     >
-                      Daftar Jadi Anggota untuk Dikabari
-                      <ArrowRight className="w-4 h-4 text-[#F59E0B]" />
-                    </Link>
+                      <ArrowRight className="w-4 h-4 text-[#F59E0B]" aria-hidden="true" />
+                    </RegistrationLink>
                   </div>
                 </div>
               ) : (
@@ -281,13 +281,12 @@ export default function KegiatanPage() {
                       </div>
 
                       <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
-                        <Link
-                          href="/gabung"
+                        <RegistrationLink
+                          label="Daftar Ikut Temu"
                           className="inline-flex min-h-[40px] items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0C2340] text-white text-xs font-semibold hover:bg-[#16325C]"
                         >
-                          Daftar Ikut Temu
-                          <ArrowRight className="w-3.5 h-3.5 text-amber-400" />
-                        </Link>
+                          <ArrowRight className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                        </RegistrationLink>
                       </div>
                     </article>
                   ))}

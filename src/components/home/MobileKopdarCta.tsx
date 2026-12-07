@@ -1,6 +1,7 @@
 ﻿'use client';
 
 import { useEffect, useState } from 'react';
+import { RegistrationButton } from '@/components/MembershipAction';
 import { ArrowRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -38,15 +39,14 @@ export function MobileKopdarCta({ onOpenForm, label = 'Daftar jadi anggota' }: M
       style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
     >
       <div className="mx-auto max-w-7xl px-4 py-2.5">
-        <button
-          type="button"
+        <RegistrationButton
           onClick={onOpenForm}
-          tabIndex={formVisible ? -1 : 0}
+          label={label}
+          tabIndex={formVisible ? -1 : undefined}
           className={ctaClass}
         >
-          <span>{label}</span>
           <ArrowRight className="h-4 w-4 text-[#F59E0B]" aria-hidden="true" />
-        </button>
+        </RegistrationButton>
       </div>
     </div>
   );

@@ -1,17 +1,13 @@
-import { getAllPendaftar } from './pendaftaran-store';
-
-export interface HeroAlumniPreview {
-  id: string;
-  nama: string;
-  fotoUrl?: string;
-}
+import { cacheLife, cacheTag } from 'next/cache';
+import { getApprovedRegionSummary } from './pendaftaran-store';
 
 export interface CommunityStats {
   totalAlumni: number;
   totalMentor: number;
   kawasanCounts: Record<string, number>;
   regionCounts: Record<string, number>;
-  recentAlumni?: HeroAlumniPreview[];
+  /** True when the registration store could not be read; counts are then not meaningful. */
+  unavailable?: boolean;
 }
 
 export const INITIAL_COMMUNITY_STATS: CommunityStats = {
@@ -37,17 +33,12 @@ export const INITIAL_COMMUNITY_STATS: CommunityStats = {
     bogor: 0,
     karawang: 0,
   },
-  recentAlumni: [],
 };
 
 export function calculateCommunityStatsFromPendaftar(
   pendaftarList: Array<{
-    id?: string;
-    namaLengkap?: string;
     wilayah?: string;
     siapMentoring?: boolean;
-    tampilDiDirektori?: boolean;
-    fotoUrl?: string;
     status: string;
   }>
 ): CommunityStats {
@@ -74,20 +65,11 @@ export function calculateCommunityStatsFromPendaftar(
       bogor: 0,
       karawang: 0,
     },
-    recentAlumni: [],
   };
 
   const approved = pendaftarList.filter((p) => p.status === 'disetujui');
   stats.totalAlumni = approved.length;
   stats.totalMentor = approved.filter((p) => Boolean(p.siapMentoring)).length;
-
-  stats.recentAlumni = approved
-    .slice(0, 4)
-    .map((p) => ({
-      id: p.id || '',
-      nama: p.namaLengkap || 'Alumni UMS',
-      fotoUrl: p.fotoUrl || undefined,
-    }));
 
   for (const p of approved) {
     const w = (p.wilayah || '').toLowerCase();
@@ -141,10 +123,12 @@ export function calculateCommunityStatsFromPendaftar(
 }
 
 export async function getCommunityStats(): Promise<CommunityStats> {
+  'use cache';
+  cacheTag('public-community');
+  cacheLife('minutes');
   try {
-    const list = await getAllPendaftar();
-    return calculateCommunityStatsFromPendaftar(list);
+    return calculateCommunityStatsFromPendaftar(await getApprovedRegionSummary());
   } catch {
-    return INITIAL_COMMUNITY_STATS;
+    return { ...INITIAL_COMMUNITY_STATS, unavailable: true };
   }
 }
