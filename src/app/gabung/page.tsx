@@ -1264,7 +1264,7 @@ export default function GabungPage() {
                       <p>
                         {MANUAL_WHATSAPP_AUTH ? (
                           <>
-                            Setelah disetujui, pengurus akan mengirim tautan masuk sekali pakai secara manual ke WhatsApp <strong className="text-[#0C2340]">{formData.whatsapp.trim()}</strong>. Tautan baru dikirim setelah pengurus memverifikasi nomormu.
+                            Setelah disetujui pengurus, kamu dapat langsung masuk di halaman Masuk menggunakan nomor WhatsApp <strong className="text-[#0C2340]">{formData.whatsapp.trim()}</strong>.
                           </>
                         ) : (
                           <>

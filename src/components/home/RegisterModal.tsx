@@ -317,9 +317,9 @@ export function RegisterModal({ isOpen, onClose, defaultWilayah }: RegisterModal
                 1. <strong>Verifikasi Pengurus:</strong> Data alumni divalidasi berkala oleh pengurus wilayah.
               </p>
               <p>
-                2. <strong>Tautan Masuk:</strong>{' '}
+                2. <strong>{MANUAL_WHATSAPP_AUTH ? 'Masuk Portal:' : 'Tautan Masuk:'}</strong>{' '}
                 {MANUAL_WHATSAPP_AUTH ? (
-                  <>Setelah disetujui, pengurus mengirim tautan masuk sekali pakai secara manual ke WhatsApp <strong>{normalizedWa}</strong>.</>
+                  <>Setelah disetujui pengurus, kamu dapat langsung masuk di halaman Masuk menggunakan nomor WhatsApp <strong>{normalizedWa}</strong>.</>
                 ) : (
                   <>Setelah disetujui, tautan masuk dikirim ke <strong className="break-all">{submittedEmail}</strong>. Cek juga folder spam.</>
                 )}

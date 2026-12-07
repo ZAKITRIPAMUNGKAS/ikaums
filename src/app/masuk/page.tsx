@@ -91,13 +91,13 @@ function MasukContent() {
 
   const shownError = error;
   const isAdmin = role === 'admin';
-  const mode: 'email' | 'admin-password' | 'wa-token' | 'wa-info' = !MANUAL_WHATSAPP_AUTH
+  const mode: 'email' | 'admin-password' | 'wa-token' | 'wa-phone' = !MANUAL_WHATSAPP_AUTH
     ? 'email'
     : accessToken
       ? 'wa-token'
       : isAdmin
         ? 'admin-password'
-        : 'wa-info';
+        : 'wa-phone';
   const phoneRef = useRef<HTMLInputElement>(null);
 
   // Token dari fragmen hanya ditangkap, tidak dipakai otomatis; fragmen langsung dihapus dari alamat.
@@ -219,6 +219,20 @@ function MasukContent() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isLoading) return;
+
+    if (mode === 'wa-phone') {
+      if (!normalizeIndonesianWhatsApp(phone.trim())) {
+        setError('Masukkan nomor WhatsApp Indonesia yang benar, misalnya 081234567890.');
+        phoneRef.current?.focus();
+        return;
+      }
+      await postLogin(
+        '/api/auth/phone-login',
+        { whatsapp: phone.trim(), ...(next ? { next } : {}) },
+        'Nomor WhatsApp belum terdaftar atau masih menunggu verifikasi pengurus.'
+      );
+      return;
+    }
 
     if (mode === 'wa-token') {
       if (!normalizeIndonesianWhatsApp(phone.trim())) {
@@ -386,33 +400,7 @@ function MasukContent() {
                 </div>
               )}
 
-              {mode === 'wa-info' && (
-                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 sm:p-5 space-y-3">
-                  <div className="flex items-start gap-3">
-                    <MessageCircle className="w-5 h-5 mt-0.5 shrink-0 text-emerald-700" aria-hidden="true" />
-                    <div className="space-y-1.5">
-                      <p className="font-bold text-[#0C2340]">Masuk lewat tautan dari pengurus</p>
-                      <p className="text-sm text-[#475569] leading-relaxed">
-                        Minta pengurus mengirim tautan masuk sekali pakai ke nomor WhatsApp yang kamu daftarkan.
-                        Setelah pendaftaranmu disetujui, buka tautan itu di perangkat ini lalu konfirmasi nomor
-                        WhatsAppmu. Tautan berlaku 15 menit.
-                      </p>
-                    </div>
-                  </div>
-                  <Link
-                    href="/kepengurusan#kontak"
-                    className="inline-flex items-center justify-center gap-2 w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#0C2340] text-white text-sm font-bold hover:bg-[#08182E] transition-colors"
-                  >
-                    Hubungi pengurus untuk meminta tautan
-                    <ArrowRight className="w-4 h-4 text-[#F59E0B]" aria-hidden="true" />
-                  </Link>
-                  <p className="text-xs text-[#475569]">
-                    Permintaan tidak terkirim otomatis dari halaman ini; hubungi pengurus langsung.
-                  </p>
-                </div>
-              )}
-
-              {mode === 'wa-token' && (
+              {(mode === 'wa-phone' || mode === 'wa-token') && (
                 <div className="space-y-1.5">
                   <label htmlFor="loginPhone" className="block text-sm sm:text-base font-bold text-[#0C2340]">
                     Nomor WhatsApp Terdaftar
@@ -436,8 +424,9 @@ function MasukContent() {
                     className={inputClass}
                   />
                   <p id="login-hint" className="text-xs text-[#475569]">
-                    Tautan dari pengurus sudah diterima. Masukkan nomor WhatsApp yang menerima tautan itu untuk
-                    melanjutkan. Tautan hanya bisa dipakai sekali.
+                    {mode === 'wa-phone'
+                      ? 'Masukkan nomor WhatsApp yang kamu gunakan saat mendaftar dan sudah disetujui pengurus.'
+                      : 'Tautan dari pengurus sudah diterima. Masukkan nomor WhatsApp yang menerima tautan itu untuk melanjutkan. Tautan hanya bisa dipakai sekali.'}
                   </p>
                 </div>
               )}
@@ -499,36 +488,38 @@ function MasukContent() {
                 </div>
               )}
 
-              {mode !== 'wa-info' && (
-                <button
-                  type="submit"
-                  disabled={isLoading}
-                  className="w-full min-h-[52px] inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl sm:rounded-2xl bg-[#0C2340] hover:bg-[#16325C] active:scale-[0.98] text-white text-base font-bold transition-all shadow-md cursor-pointer disabled:opacity-60"
-                >
-                  {isLoading ? (
-                    <>
-                      <Loader2 className="w-5 h-5 animate-spin text-[#F59E0B]" />
-                      <span>{mode === 'email' ? 'Mengirim tautan...' : 'Memproses...'}</span>
-                    </>
-                  ) : (
-                    <>
-                      {mode === 'email' ? (
-                        <Mail className="w-4 h-4" aria-hidden="true" />
-                      ) : (
-                        <KeyRound className="w-4 h-4" aria-hidden="true" />
-                      )}
-                      <span>
-                        {mode === 'email'
-                          ? 'Kirim tautan masuk'
+              <button
+                type="submit"
+                disabled={isLoading}
+                className="w-full min-h-[52px] inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl sm:rounded-2xl bg-[#0C2340] hover:bg-[#16325C] active:scale-[0.98] text-white text-base font-bold transition-all shadow-md cursor-pointer disabled:opacity-60"
+              >
+                {isLoading ? (
+                  <>
+                    <Loader2 className="w-5 h-5 animate-spin text-[#F59E0B]" />
+                    <span>{mode === 'email' ? 'Mengirim tautan...' : 'Memproses...'}</span>
+                  </>
+                ) : (
+                  <>
+                    {mode === 'email' ? (
+                      <Mail className="w-4 h-4" aria-hidden="true" />
+                    ) : mode === 'wa-phone' ? (
+                      <MessageCircle className="w-4 h-4" aria-hidden="true" />
+                    ) : (
+                      <KeyRound className="w-4 h-4" aria-hidden="true" />
+                    )}
+                    <span>
+                      {mode === 'email'
+                        ? 'Kirim tautan masuk'
+                        : mode === 'wa-phone'
+                          ? 'Masuk dengan WhatsApp'
                           : mode === 'wa-token'
                             ? 'Masuk dengan tautan'
                             : 'Masuk sebagai pengurus'}
-                      </span>
-                      <ArrowRight className="w-4 h-4 text-[#F59E0B]" aria-hidden="true" />
-                    </>
-                  )}
-                </button>
-              )}
+                    </span>
+                    <ArrowRight className="w-4 h-4 text-[#F59E0B]" aria-hidden="true" />
+                  </>
+                )}
+              </button>
 
               <div className="pt-3 border-t border-slate-200 text-center space-y-2">
                 {isAdmin ? (
