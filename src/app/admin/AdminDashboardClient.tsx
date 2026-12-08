@@ -300,6 +300,7 @@ export default function AdminDashboardClient() {
   // Modals
   const [manualAlumniOpen, setManualAlumniOpen] = useState(false);
   const [agendaModalOpen, setAgendaModalOpen] = useState(false);
+  const [uploadingBanner, setUploadingBanner] = useState(false);
   const [rsvpParticipants, setRsvpParticipants] = useState<Record<string, AdminRsvpParticipant[]>>({});
   const [rsvpDialogAgenda, setRsvpDialogAgenda] = useState<AgendaItem | null>(null);
   const [lokerModalOpen, setLokerModalOpen] = useState(false);
@@ -809,6 +810,30 @@ export default function AdminDashboardClient() {
       showToast('Format pengumuman WA berhasil disalin.');
     } catch {
       showToast('Gagal menyalin ke clipboard.', 'error');
+    }
+  };
+
+  const handleUploadAgendaBanner = async (file: File) => {
+    if (file.size > 2 * 1024 * 1024) {
+      showToast('Ukuran gambar maksimal 2 MB.', 'error');
+      return;
+    }
+    setUploadingBanner(true);
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      const res = await fetch('/api/admin/upload', { method: 'POST', body: form });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.url) {
+        showToast(data.error || 'Gagal mengunggah gambar banner.', 'error');
+        return;
+      }
+      setNewAgenda((prev) => ({ ...prev, gambar: data.url }));
+      showToast('Banner acara berhasil diunggah.');
+    } catch {
+      showToast('Terjadi kendala jaringan saat mengunggah gambar.', 'error');
+    } finally {
+      setUploadingBanner(false);
     }
   };
 
@@ -3527,16 +3552,52 @@ export default function AdminDashboardClient() {
               />
             </div>
 
-            <div>
-              <label htmlFor="dlg-agenda-gambar" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
-                Banner Acara (URL / Path Gambar, Opsional)
+            <div className="space-y-2">
+              <label htmlFor="dlg-agenda-gambar" className="block text-xs font-bold text-[#0C2340] uppercase">
+                Banner Acara (Opsional)
               </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[#0C2340] text-xs font-semibold cursor-pointer border border-slate-300">
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>{uploadingBanner ? 'Mengunggah...' : 'Upload Gambar'}</span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    disabled={uploadingBanner}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (f) void handleUploadAgendaBanner(f);
+                    }}
+                    className="sr-only"
+                  />
+                </label>
+                {newAgenda.gambar && (
+                  <button
+                    type="button"
+                    onClick={() => setNewAgenda({ ...newAgenda, gambar: '' })}
+                    className="inline-flex items-center gap-1 min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-semibold text-red-700 hover:bg-red-50 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    Hapus Banner
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-[#475569]">
+                Rekomendasi: 1200×675 px (rasio 16:9), format JPG/PNG/WebP, maks 2 MB.
+              </p>
+              {newAgenda.gambar && (
+                <div className="rounded-lg overflow-hidden border border-slate-200 aspect-[16/9] bg-slate-100">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={newAgenda.gambar} alt="Preview banner acara" className="w-full h-full object-cover" />
+                </div>
+              )}
               <input id="dlg-agenda-gambar"
                 type="text"
-                placeholder="/images/agenda-badminton-ikaums.png"
+                placeholder="Atau tempel URL / path gambar (/images/...)"
                 value={newAgenda.gambar}
                 onChange={(e) => setNewAgenda({ ...newAgenda, gambar: e.target.value })}
-                className="w-full min-h-[42px] px-3.5 py-2 text-sm rounded-lg bg-white border border-slate-300 text-[#0C2340]"
+                className="w-full min-h-[40px] px-3.5 py-2 text-xs rounded-lg bg-white border border-slate-300 text-[#0C2340]"
               />
             </div>
 
