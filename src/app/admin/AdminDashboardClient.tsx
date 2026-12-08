@@ -41,8 +41,18 @@ import {
   Image as ImageIcon,
   Clock,
   X,
+  Copy,
+  ExternalLink,
 } from 'lucide-react';
-import type { AgendaItem, PengurusData, KomunitasSettings, LandingContent, BeritaItem } from '@/lib/cms-store';
+import {
+  AGENDA_JENIS_OPTIONS,
+  AGENDA_STATUS_OPTIONS,
+  type AgendaItem,
+  type PengurusData,
+  type KomunitasSettings,
+  type LandingContent,
+  type BeritaItem,
+} from '@/lib/cms-store';
 import { type LokerItem } from '@/data/loker';
 import { AdminToast, type AdminToastMessage, type AdminToastTone } from '@/components/admin/AdminToast';
 import { AdminTabs } from '@/components/admin/AdminTabs';
@@ -167,11 +177,24 @@ const BLANK_AGENDA = {
   jenis: 'Kopdar Wilayah',
   tanggalWIB: '',
   jamWIB: '09.00 - 12.00 WIB',
-  wilayah: 'Jakarta Selatan',
+  wilayah: 'Lintas Wilayah / Jabodetabek',
   lokasi: '',
-  kapasitas: 50,
-  penanggungJawab: 'Panitia Wilayah',
+  deskripsi: '',
+  mapsUrl: '',
+  status: 'Cek Minat / Tentative',
+  kapasitas: 20,
+  penanggungJawab: 'Pengurus IKA UMS Jabodetabek',
 };
+
+interface AdminRsvpParticipant {
+  id: string;
+  nama: string;
+  angkatan: number;
+  wilayah: string;
+  whatsapp?: string;
+  catatan?: string;
+  createdAt: string;
+}
 
 const BLANK_LOKER = {
   posisi: '',
@@ -262,6 +285,8 @@ export default function AdminDashboardClient() {
   // Modals
   const [manualAlumniOpen, setManualAlumniOpen] = useState(false);
   const [agendaModalOpen, setAgendaModalOpen] = useState(false);
+  const [rsvpParticipants, setRsvpParticipants] = useState<Record<string, AdminRsvpParticipant[]>>({});
+  const [rsvpDialogAgenda, setRsvpDialogAgenda] = useState<AgendaItem | null>(null);
   const [lokerModalOpen, setLokerModalOpen] = useState(false);
   const [beritaModalOpen, setBeritaModalOpen] = useState(false);
   const [editingAgendaId, setEditingAgendaId] = useState<string | null>(null);
@@ -400,7 +425,15 @@ export default function AdminDashboardClient() {
 
   useEffect(() => {
     fetchPendaftarItems().then(applyPendaftar, failPendaftar);
-    fetchContent().then(applyContent, failContent);
+    fetchContent().then((data) => {
+      applyContent(data);
+      fetch('/api/kegiatan/rsvp')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((rsvp) => {
+          if (rsvp?.participants) setRsvpParticipants(rsvp.participants);
+        })
+        .catch(() => {});
+    }, failContent);
   }, [applyPendaftar, failPendaftar, applyContent, failContent]);
 
   const retryPendaftar = () => {
@@ -736,10 +769,46 @@ export default function AdminDashboardClient() {
       jamWIB: agenda.jamWIB ?? '',
       wilayah: agenda.wilayah,
       lokasi: agenda.lokasi,
+      deskripsi: agenda.deskripsi ?? '',
+      mapsUrl: agenda.mapsUrl ?? '',
+      status: agenda.status ?? 'Terjadwal',
       kapasitas: agenda.kapasitas,
       penanggungJawab: agenda.penanggungJawab ?? '',
     });
     setAgendaModalOpen(true);
+  };
+
+  const copyAgendaWa = async (agenda: AgendaItem) => {
+    const lines = [
+      `*${agenda.judul.toUpperCase()}*`,
+      agenda.deskripsi ? `\n${agenda.deskripsi}` : '',
+      `\n📅 *Hari/Tanggal:* ${agenda.tanggalWIB}`,
+      agenda.jamWIB ? `⏰ *Waktu:* ${agenda.jamWIB}` : '',
+      `📍 *Tempat:* ${agenda.lokasi} (${agenda.wilayah})`,
+      agenda.mapsUrl ? `\nMaps:\n${agenda.mapsUrl}` : '',
+      `\nNgelist minat di portal:\n${window.location.origin}/kegiatan`,
+    ].filter(Boolean);
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      showToast('Format pengumuman WA berhasil disalin.');
+    } catch {
+      showToast('Gagal menyalin ke clipboard.', 'error');
+    }
+  };
+
+  const copyRsvpListWa = async (agenda: AgendaItem, list: AdminRsvpParticipant[]) => {
+    const lines = [
+      `*LIST PESERTA: ${agenda.judul}*`,
+      `(${list.length}/${agenda.kapasitas} peserta)`,
+      '',
+      ...list.map((p, idx) => `${idx + 1}. ${p.nama} (${p.angkatan}) - ${p.wilayah}`),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      showToast('Daftar peserta berhasil disalin untuk WA.');
+    } catch {
+      showToast('Gagal menyalin ke clipboard.', 'error');
+    }
   };
 
   // Handler: Simpan Agenda Baru / Perubahan Agenda
@@ -1919,49 +1988,104 @@ export default function AdminDashboardClient() {
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {agendaList.map((agenda) => (
-                  <div
-                    key={agenda.id}
-                    className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs flex flex-col justify-between space-y-4"
-                  >
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-[#92400E]">
-                          {agenda.jenis}
-                        </span>
-                        <span className="text-xs text-[#475569] font-medium">
-                          Maks {agenda.kapasitas} Peserta
-                        </span>
-                      </div>
-                      <h3 className="text-lg font-bold text-[#0C2340] leading-snug">
-                        {agenda.judul}
-                      </h3>
-                      <div className="space-y-1.5 text-xs sm:text-sm text-[#475569] pt-1">
-                        <div className="flex items-center gap-2">
-                          <Calendar className="w-4 h-4 text-[#92400E] shrink-0" />
-                          <span>{agenda.tanggalWIB} {agenda.jamWIB ? `(${agenda.jamWIB})` : ''}</span>
-                        </div>
-                        <div className="flex items-start gap-2">
-                          <MapPin className="w-4 h-4 text-[#92400E] shrink-0 mt-0.5" />
-                          <span><strong>{agenda.wilayah}</strong> · {agenda.lokasi}</span>
-                        </div>
-                        {agenda.penanggungJawab && (
-                          <div className="text-xs text-[#475569] pt-1">
-                            PJ: <strong>{agenda.penanggungJawab}</strong>
+                {agendaList.map((agenda) => {
+                  const list = rsvpParticipants[agenda.id] ?? [];
+                  const count = list.length || agenda.terdaftarCount || 0;
+                  return (
+                    <div
+                      key={agenda.id}
+                      className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs flex flex-col justify-between space-y-4"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-[#92400E]">
+                              {agenda.jenis}
+                            </span>
+                            {agenda.status && (
+                              <span
+                                className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                                  agenda.status.includes('Tentative')
+                                    ? 'bg-amber-100 text-amber-900'
+                                    : agenda.status === 'Terjadwal'
+                                      ? 'bg-emerald-100 text-emerald-900'
+                                      : 'bg-slate-200 text-slate-700'
+                                }`}
+                              >
+                                {agenda.status}
+                              </span>
+                            )}
                           </div>
+                          <span className="text-xs text-[#475569] font-semibold">
+                            {count} / {agenda.kapasitas} Minat
+                          </span>
+                        </div>
+                        <h3 className="text-lg font-bold text-[#0C2340] leading-snug">
+                          {agenda.judul}
+                        </h3>
+                        {agenda.deskripsi && (
+                          <p className="text-xs text-[#475569] leading-relaxed line-clamp-2">
+                            {agenda.deskripsi}
+                          </p>
                         )}
+                        <div className="space-y-1.5 text-xs sm:text-sm text-[#475569] pt-1">
+                          <div className="flex items-center gap-2">
+                            <Calendar className="w-4 h-4 text-[#92400E] shrink-0" />
+                            <span>{agenda.tanggalWIB} {agenda.jamWIB ? `(${agenda.jamWIB})` : ''}</span>
+                          </div>
+                          <div className="flex items-start gap-2">
+                            <MapPin className="w-4 h-4 text-[#92400E] shrink-0 mt-0.5" />
+                            <span><strong>{agenda.wilayah}</strong> · {agenda.lokasi}</span>
+                          </div>
+                          {agenda.mapsUrl && (
+                            <div>
+                              <a
+                                href={agenda.mapsUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-[#0C2340] hover:underline"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5 text-[#92400E]" />
+                                Buka Google Maps
+                              </a>
+                            </div>
+                          )}
+                          {agenda.penanggungJawab && (
+                            <div className="text-xs text-[#475569] pt-1">
+                              PJ: <strong>{agenda.penanggungJawab}</strong>
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    </div>
 
-                    <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
-                      <button
-                        type="button"
-                        onClick={() => openAgendaEdit(agenda)}
-                        className="inline-flex items-center gap-1 min-h-[36px] px-3 py-1 rounded-lg text-[#0C2340] hover:bg-slate-100 text-xs font-semibold transition-colors cursor-pointer"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                        Ubah Jadwal
-                      </button>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setRsvpDialogAgenda(agenda)}
+                            className="inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-100 text-[#0C2340] hover:bg-slate-200 text-xs font-semibold transition-colors cursor-pointer"
+                          >
+                            <Users className="w-3.5 h-3.5" />
+                            Peserta ({count})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => copyAgendaWa(agenda)}
+                            className="inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1 rounded-lg text-[#0C2340] hover:bg-slate-100 text-xs font-semibold transition-colors cursor-pointer"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                            Salin WA
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openAgendaEdit(agenda)}
+                            className="inline-flex items-center gap-1 min-h-[36px] px-3 py-1 rounded-lg text-[#0C2340] hover:bg-slate-100 text-xs font-semibold transition-colors cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            Ubah
+                          </button>
                       <button
                         type="button"
                         onClick={() => requestDeleteAgenda(agenda)}
@@ -1970,9 +2094,11 @@ export default function AdminDashboardClient() {
                         <Trash2 className="w-3.5 h-3.5" />
                         Hapus Jadwal
                       </button>
+                        </div>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
@@ -3271,10 +3397,10 @@ export default function AdminDashboardClient() {
         <DialogContent className="max-w-lg bg-white border border-slate-200 shadow-xl p-6 sm:p-8 rounded-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader className="space-y-1.5 border-b border-slate-200 pb-3">
             <DialogTitle className="text-xl font-bold text-[#0C2340]">
-              {editingAgendaId ? 'Ubah Jadwal Kopdar' : 'Buat Jadwal Kopdar Baru'}
+              {editingAgendaId ? 'Ubah Agenda Kegiatan' : 'Buat Agenda Kegiatan Baru'}
             </DialogTitle>
             <DialogDescription className="text-xs text-[#475569]">
-              Agenda yang disimpan langsung terbit pada halaman Jadwal Kopdar publik (/kegiatan).
+              Agenda yang disimpan langsung terbit pada halaman Agenda &amp; Jadwal publik (/kegiatan) dan bisa langsung dingelist oleh anggota.
             </DialogDescription>
           </DialogHeader>
 
@@ -3282,12 +3408,12 @@ export default function AdminDashboardClient() {
             <FormAlert message={modalError} />
             <div>
               <label htmlFor="dlg-agenda-45" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
-                Judul Kopdar / Pertemuan *
+                Judul Acara / Pertemuan *
               </label>
               <input id="dlg-agenda-45"
                 type="text"
                 required
-                placeholder="Contoh: Kopdar Temu Santai Alumni UMS Jaksel"
+                placeholder="Contoh: Badminton Bareng IKA UMS Jakarta"
                 value={newAgenda.judul}
                 onChange={(e) => setNewAgenda({ ...newAgenda, judul: e.target.value })}
                 className="w-full min-h-[42px] px-3.5 py-2 text-sm rounded-lg bg-white border border-slate-300 text-[#0C2340]"
@@ -3302,9 +3428,11 @@ export default function AdminDashboardClient() {
                   onChange={(e) => setNewAgenda({ ...newAgenda, jenis: e.target.value })}
                   className="w-full min-h-[42px] px-3 py-2 text-sm rounded-lg bg-white border border-slate-300 text-[#0C2340]"
                 >
-                  <option value="Kopdar Wilayah">Kopdar Wilayah</option>
-                  <option value="Mentoring Alumni">Mentoring Alumni</option>
-                  <option value="Info Kerja & Usaha">Info Kerja &amp; Usaha</option>
+                  {AGENDA_JENIS_OPTIONS.map((jenis) => (
+                    <option key={jenis} value={jenis}>
+                      {jenis}
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -3315,6 +3443,7 @@ export default function AdminDashboardClient() {
                   onChange={(e) => setNewAgenda({ ...newAgenda, wilayah: e.target.value })}
                   className="w-full min-h-[42px] px-3 py-2 text-sm rounded-lg bg-white border border-slate-300 text-[#0C2340]"
                 >
+                  <option value="Lintas Wilayah / Jabodetabek">Lintas Wilayah / Jabodetabek</option>
                   {WILAYAH_JABODETABEK.map((w) => (
                     <option key={w.id} value={w.nama}>
                       {w.nama}
@@ -3330,7 +3459,7 @@ export default function AdminDashboardClient() {
                 <input id="dlg-agenda-48"
                   type="text"
                   required
-                  placeholder="Sabtu, 28 Nov 2026"
+                  placeholder="Tentative 20 Des 2026 (cek slot free)"
                   value={newAgenda.tanggalWIB}
                   onChange={(e) => setNewAgenda({ ...newAgenda, tanggalWIB: e.target.value })}
                   className="w-full min-h-[42px] px-3.5 py-2 text-sm rounded-lg bg-white border border-slate-300 text-[#0C2340]"
@@ -3341,7 +3470,7 @@ export default function AdminDashboardClient() {
                 <label htmlFor="dlg-agenda-49" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Waktu WIB</label>
                 <input id="dlg-agenda-49"
                   type="text"
-                  placeholder="09.00 - 12.00 WIB"
+                  placeholder="09.00 WIB"
                   value={newAgenda.jamWIB}
                   onChange={(e) => setNewAgenda({ ...newAgenda, jamWIB: e.target.value })}
                   className="w-full min-h-[42px] px-3.5 py-2 text-sm rounded-lg bg-white border border-slate-300 text-[#0C2340]"
@@ -3356,20 +3485,61 @@ export default function AdminDashboardClient() {
               <input id="dlg-agenda-50"
                 type="text"
                 required
-                placeholder="Aula Pertemuan TB Simatupang / Kafe Tebet"
+                placeholder="GINZA SPORT, Ciangsana Cibubur"
                 value={newAgenda.lokasi}
                 onChange={(e) => setNewAgenda({ ...newAgenda, lokasi: e.target.value })}
                 className="w-full min-h-[42px] px-3.5 py-2 text-sm rounded-lg bg-white border border-slate-300 text-[#0C2340]"
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="dlg-agenda-maps" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+                Tautan Google Maps (Opsional)
+              </label>
+              <input id="dlg-agenda-maps"
+                type="url"
+                placeholder="https://maps.app.goo.gl/..."
+                value={newAgenda.mapsUrl}
+                onChange={(e) => setNewAgenda({ ...newAgenda, mapsUrl: e.target.value })}
+                className="w-full min-h-[42px] px-3.5 py-2 text-sm rounded-lg bg-white border border-slate-300 text-[#0C2340]"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="dlg-agenda-desc" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+                Deskripsi / Catatan Acara
+              </label>
+              <textarea id="dlg-agenda-desc"
+                rows={3}
+                placeholder="Yuk kumpul santai badminton bareng. Yang minat ngelist dulu buat ancer-ancer booking lapangan."
+                value={newAgenda.deskripsi}
+                onChange={(e) => setNewAgenda({ ...newAgenda, deskripsi: e.target.value })}
+                className="w-full px-3.5 py-2 text-sm rounded-lg bg-white border border-slate-300 text-[#0C2340]"
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-3">
               <div>
-                <label htmlFor="dlg-agenda-51" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Kapasitas Kursi</label>
+                <label htmlFor="dlg-agenda-status" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Status</label>
+                <select id="dlg-agenda-status"
+                  value={newAgenda.status}
+                  onChange={(e) => setNewAgenda({ ...newAgenda, status: e.target.value })}
+                  className="w-full min-h-[42px] px-2.5 py-2 text-sm rounded-lg bg-white border border-slate-300 text-[#0C2340]"
+                >
+                  {AGENDA_STATUS_OPTIONS.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="dlg-agenda-51" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Target Peserta</label>
                 <input id="dlg-agenda-51"
                   type="number"
-                  min="5"
-                  max="500"
+                  min="2"
+                  max="1000"
                   value={newAgenda.kapasitas}
                   onChange={(e) => setNewAgenda({ ...newAgenda, kapasitas: Number(e.target.value) })}
                   className="w-full min-h-[42px] px-3.5 py-2 text-sm rounded-lg bg-white border border-slate-300 text-[#0C2340]"
@@ -3380,7 +3550,7 @@ export default function AdminDashboardClient() {
                 <label htmlFor="dlg-agenda-52" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">Penanggung Jawab</label>
                 <input id="dlg-agenda-52"
                   type="text"
-                  placeholder="Panitia Kopdar Jaksel"
+                  placeholder="Panitia Wilayah"
                   value={newAgenda.penanggungJawab}
                   onChange={(e) => setNewAgenda({ ...newAgenda, penanggungJawab: e.target.value })}
                   className="w-full min-h-[42px] px-3.5 py-2 text-sm rounded-lg bg-white border border-slate-300 text-[#0C2340]"
@@ -3406,6 +3576,68 @@ export default function AdminDashboardClient() {
             </div>
           </form>
         </DialogContent>
+      </Dialog>
+
+      {/* ========================================================================= */}
+      {/* MODAL 2B: DAFTAR PESERTA NGELIST / RSVP                                   */}
+      {/* ========================================================================= */}
+      <Dialog open={!!rsvpDialogAgenda} onOpenChange={(open) => !open && setRsvpDialogAgenda(null)}>
+        {rsvpDialogAgenda && (
+            <DialogContent className="max-w-lg bg-white border border-slate-200 shadow-xl p-6 sm:p-8 rounded-2xl max-h-[85vh] overflow-y-auto">
+              <DialogHeader className="space-y-1 border-b border-slate-200 pb-3">
+                <DialogTitle className="text-lg font-bold text-[#0C2340]">
+                  Peserta Ngelist ({(rsvpParticipants[rsvpDialogAgenda.id] ?? []).length} / {rsvpDialogAgenda.kapasitas})
+                </DialogTitle>
+                <DialogDescription className="text-xs text-[#475569]">
+                  {rsvpDialogAgenda.judul} · {rsvpDialogAgenda.tanggalWIB}
+                </DialogDescription>
+              </DialogHeader>
+
+              {(rsvpParticipants[rsvpDialogAgenda.id] ?? []).length === 0 ? (
+                <p className="text-sm text-[#475569] py-6 text-center">
+                  Belum ada anggota yang ngelist untuk agenda ini.
+                </p>
+              ) : (
+                <div className="space-y-2 max-h-[45vh] overflow-y-auto py-2">
+                  {(rsvpParticipants[rsvpDialogAgenda.id] ?? []).map((p, idx) => (
+                    <div
+                      key={p.id}
+                      className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs"
+                    >
+                      <div>
+                        <p className="font-bold text-[#0C2340]">
+                          {idx + 1}. {p.nama} ({p.angkatan})
+                        </p>
+                        <p className="text-[#475569]">{p.wilayah}</p>
+                      </div>
+                      {p.whatsapp && (
+                        <span className="font-mono text-[#0C2340] shrink-0">{p.whatsapp}</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  disabled={(rsvpParticipants[rsvpDialogAgenda.id] ?? []).length === 0}
+                  onClick={() => copyRsvpListWa(rsvpDialogAgenda, rsvpParticipants[rsvpDialogAgenda.id] ?? [])}
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg bg-[#0C2340] text-white text-xs font-semibold hover:bg-[#08182E] disabled:opacity-50 cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  Salin List untuk WA
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRsvpDialogAgenda(null)}
+                  className="min-h-[40px] px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-[#0C2340] hover:bg-slate-100 cursor-pointer"
+                >
+                  Tutup
+                </button>
+              </div>
+            </DialogContent>
+        )}
       </Dialog>
 
       {/* ========================================================================= */}

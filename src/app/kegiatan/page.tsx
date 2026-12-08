@@ -14,7 +14,26 @@ import {
   DialogTitle,
   DialogDescription,
 } from '@/components/ui/dialog';
-import { Calendar, MapPin, ArrowRight, Camera, Sparkles, Building2 } from 'lucide-react';
+import {
+  Calendar,
+  MapPin,
+  ArrowRight,
+  Camera,
+  Sparkles,
+  Building2,
+  ExternalLink,
+  Users,
+  CheckCircle2,
+  Copy,
+  Loader2,
+} from 'lucide-react';
+
+interface PublicRsvpParticipant {
+  id: string;
+  nama: string;
+  angkatan: number;
+  wilayah: string;
+}
 
 const FALLBACK_BERITAS: BeritaItem[] = [
   {
@@ -42,22 +61,49 @@ export default function KegiatanPage() {
   const [agendas, setAgendas] = useState<AgendaItem[]>([]);
   const [selectedBerita, setSelectedBerita] = useState<BeritaItem | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [isMember, setIsMember] = useState(false);
+  const [myRsvpIds, setMyRsvpIds] = useState<string[]>([]);
+  const [rsvpParticipants, setRsvpParticipants] = useState<Record<string, PublicRsvpParticipant[]>>({});
+  const [rsvpCounts, setRsvpCounts] = useState<Record<string, number>>({});
+  const [rsvpBusyId, setRsvpBusyId] = useState<string | null>(null);
+  const [rsvpFeedback, setRsvpFeedback] = useState<Record<string, string>>({});
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const loadRsvp = async () => {
+    try {
+      const r = await fetch('/api/kegiatan/rsvp');
+      if (r.ok) {
+        const d = await r.json();
+        setRsvpCounts(d.counts ?? {});
+        setMyRsvpIds(Array.isArray(d.myRsvpIds) ? d.myRsvpIds : []);
+        setRsvpParticipants(d.participants ?? {});
+      }
+    } catch {}
+  };
 
   useEffect(() => {
     let isSubscribed = true;
     const fetchContent = async () => {
       try {
-        const res = await fetch('/api/admin/content');
-        if (res.ok) {
-          const data = await res.json();
-          if (isSubscribed) {
-            if (Array.isArray(data.beritas) && data.beritas.length > 0) {
-              setBeritas(data.beritas);
-            }
-            if (Array.isArray(data.agendas)) {
-              setAgendas(data.agendas);
-            }
-          }
+        const [contentRes, authRes, rsvpRes] = await Promise.all([
+          fetch('/api/admin/content'),
+          fetch('/api/auth'),
+          fetch('/api/kegiatan/rsvp'),
+        ]);
+        if (contentRes.ok && isSubscribed) {
+          const data = await contentRes.json();
+          if (Array.isArray(data.beritas) && data.beritas.length > 0) setBeritas(data.beritas);
+          if (Array.isArray(data.agendas)) setAgendas(data.agendas);
+        }
+        if (authRes.ok && isSubscribed) {
+          const authData = await authRes.json();
+          setIsMember(Boolean(authData.authenticated && authData.session?.role === 'member'));
+        }
+        if (rsvpRes.ok && isSubscribed) {
+          const rsvpData = await rsvpRes.json();
+          setRsvpCounts(rsvpData.counts ?? {});
+          setMyRsvpIds(Array.isArray(rsvpData.myRsvpIds) ? rsvpData.myRsvpIds : []);
+          setRsvpParticipants(rsvpData.participants ?? {});
         }
       } catch {
         // Fallback default
@@ -71,6 +117,45 @@ export default function KegiatanPage() {
       isSubscribed = false;
     };
   }, []);
+
+  const handleRsvpToggle = async (agendaId: string, currentlyJoined: boolean) => {
+    setRsvpBusyId(agendaId);
+    setRsvpFeedback((prev) => ({ ...prev, [agendaId]: '' }));
+    try {
+      const res = await fetch('/api/kegiatan/rsvp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kegiatanId: agendaId, action: currentlyJoined ? 'cancel' : 'join' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setRsvpFeedback((prev) => ({ ...prev, [agendaId]: data.error || 'Gagal memperbarui keikutsertaan.' }));
+        return;
+      }
+      await loadRsvp();
+    } catch {
+      setRsvpFeedback((prev) => ({ ...prev, [agendaId]: 'Terjadi kendala jaringan.' }));
+    } finally {
+      setRsvpBusyId(null);
+    }
+  };
+
+  const handleCopyWa = async (agenda: AgendaItem) => {
+    const lines = [
+      `*${agenda.judul.toUpperCase()}*`,
+      agenda.deskripsi ? `\n${agenda.deskripsi}` : '',
+      `\n📅 *Hari/Tanggal:* ${agenda.tanggalWIB}`,
+      agenda.jamWIB ? `⏰ *Waktu:* ${agenda.jamWIB}` : '',
+      `📍 *Tempat:* ${agenda.lokasi} (${agenda.wilayah})`,
+      agenda.mapsUrl ? `\nMaps:\n${agenda.mapsUrl}` : '',
+      `\nNgelist minat di:\n${window.location.origin}/kegiatan`,
+    ].filter(Boolean);
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopiedId(agenda.id);
+      setTimeout(() => setCopiedId((cur) => (cur === agenda.id ? null : cur)), 2000);
+    } catch {}
+  };
 
   return (
     <div className="min-h-screen bg-slate-50 text-[#0C2340] flex flex-col font-sans">
@@ -245,51 +330,153 @@ export default function KegiatanPage() {
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                  {agendas.map((agenda) => (
-                    <article
-                      key={agenda.id}
-                      className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-2xs space-y-4 flex flex-col justify-between"
-                    >
-                      <div className="space-y-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="bg-amber-100 text-amber-900 text-xs font-bold px-2.5 py-0.5 rounded">
-                            {agenda.jenis}
-                          </span>
-                          <span className="text-xs text-slate-500">
-                            Kapasitas: {agenda.kapasitas} orang
-                          </span>
-                        </div>
-                        <h3 className="text-lg font-bold text-[#0C2340] leading-snug">
-                          {agenda.judul}
-                        </h3>
-                        <div className="space-y-1.5 text-xs text-slate-600">
-                          <div className="flex items-center gap-2">
-                            <Calendar className="w-4 h-4 text-amber-600 shrink-0" />
-                            <span>{agenda.tanggalWIB} {agenda.jamWIB ? `· ${agenda.jamWIB}` : ''}</span>
+                  {agendas.map((agenda) => {
+                    const joined = myRsvpIds.includes(agenda.id);
+                    const list = rsvpParticipants[agenda.id] ?? [];
+                    const count = rsvpCounts[agenda.id] ?? agenda.terdaftarCount ?? 0;
+                    const busy = rsvpBusyId === agenda.id;
+                    const errMsg = rsvpFeedback[agenda.id];
+                    return (
+                      <article
+                        key={agenda.id}
+                        className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-2xs space-y-4 flex flex-col justify-between"
+                      >
+                        <div className="space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="bg-amber-100 text-amber-900 text-xs font-bold px-2.5 py-0.5 rounded">
+                                {agenda.jenis}
+                              </span>
+                              {agenda.status && (
+                                <span
+                                  className={`text-xs font-bold px-2.5 py-0.5 rounded ${
+                                    agenda.status.includes('Tentative')
+                                      ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                      : agenda.status === 'Terjadwal'
+                                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                        : 'bg-slate-100 text-slate-700'
+                                  }`}
+                                >
+                                  {agenda.status}
+                                </span>
+                              )}
+                            </div>
+                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#0C2340]">
+                              <Users className="w-3.5 h-3.5 text-amber-600" />
+                              {count} / {agenda.kapasitas} minat
+                            </span>
                           </div>
-                          <div className="flex items-start gap-2">
-                            <MapPin className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                            <span>{agenda.lokasi} ({agenda.wilayah})</span>
-                          </div>
-                          {agenda.penanggungJawab && (
+                          <h3 className="text-lg font-bold text-[#0C2340] leading-snug">
+                            {agenda.judul}
+                          </h3>
+                          {agenda.deskripsi && (
+                            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed whitespace-pre-line">
+                              {agenda.deskripsi}
+                            </p>
+                          )}
+                          <div className="space-y-1.5 text-xs text-slate-600">
                             <div className="flex items-center gap-2">
-                              <Building2 className="w-4 h-4 text-slate-400 shrink-0" />
-                              <span>Koordinator: {agenda.penanggungJawab}</span>
+                              <Calendar className="w-4 h-4 text-amber-600 shrink-0" />
+                              <span>{agenda.tanggalWIB} {agenda.jamWIB ? `· ${agenda.jamWIB}` : ''}</span>
+                            </div>
+                            <div className="flex items-start gap-2">
+                              <MapPin className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                              <span>{agenda.lokasi} ({agenda.wilayah})</span>
+                            </div>
+                            {agenda.mapsUrl && (
+                              <div>
+                                <a
+                                  href={agenda.mapsUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0C2340] hover:underline"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5 text-amber-600" />
+                                  Buka di Google Maps
+                                </a>
+                              </div>
+                            )}
+                            {agenda.penanggungJawab && (
+                              <div className="flex items-center gap-2">
+                                <Building2 className="w-4 h-4 text-slate-400 shrink-0" />
+                                <span>Koordinator: {agenda.penanggungJawab}</span>
+                              </div>
+                            )}
+                          </div>
+
+                          {list.length > 0 && (
+                            <div className="pt-2 border-t border-slate-100">
+                              <p className="text-[11px] font-semibold text-slate-500 mb-1.5">
+                                Sudah ngelist ({list.length}):
+                              </p>
+                              <div className="flex flex-wrap gap-1.5">
+                                {list.slice(0, 8).map((p) => (
+                                  <span
+                                    key={p.id}
+                                    className="px-2 py-0.5 rounded-full bg-slate-100 text-[11px] text-[#0C2340] font-medium"
+                                  >
+                                    {p.nama} ({p.angkatan})
+                                  </span>
+                                ))}
+                                {list.length > 8 && (
+                                  <span className="px-2 py-0.5 rounded-full bg-slate-100 text-[11px] text-slate-600">
+                                    +{list.length - 8} lainnya
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           )}
-                        </div>
-                      </div>
 
-                      <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
-                        <RegistrationLink
-                          label="Daftar Ikut Temu"
-                          className="inline-flex min-h-[40px] items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0C2340] text-white text-xs font-semibold hover:bg-[#16325C]"
-                        >
-                          <ArrowRight className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
-                        </RegistrationLink>
-                      </div>
-                    </article>
-                  ))}
+                          {errMsg && (
+                            <p role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-1.5">
+                              {errMsg}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                          {isMember ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleRsvpToggle(agenda.id, joined)}
+                              className={`inline-flex min-h-[40px] items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 ${
+                                joined
+                                  ? 'bg-emerald-50 text-emerald-900 border border-emerald-300 hover:bg-emerald-100'
+                                  : 'bg-[#0C2340] text-white hover:bg-[#16325C]'
+                              }`}
+                            >
+                              {busy ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : joined ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
+                              ) : (
+                                <ArrowRight className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                              )}
+                              <span>{joined ? 'Sudah Ngelist · Batalkan' : 'Saya Minat / Ikut Ngelist'}</span>
+                            </button>
+                          ) : (
+                            <Link
+                              href="/masuk?next=/kegiatan"
+                              className="inline-flex min-h-[40px] items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0C2340] text-white text-xs font-semibold hover:bg-[#16325C]"
+                            >
+                              <span>Masuk untuk Ikut Ngelist</span>
+                              <ArrowRight className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                            </Link>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => handleCopyWa(agenda)}
+                            className="inline-flex min-h-[36px] items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>{copiedId === agenda.id ? 'Tersalin!' : 'Salin Info WA'}</span>
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
                 </div>
               )}
             </div>

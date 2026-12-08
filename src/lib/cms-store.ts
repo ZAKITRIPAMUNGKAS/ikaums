@@ -24,15 +24,35 @@ export interface BeritaItem {
   createdAt: string;
 }
 
+export const AGENDA_JENIS_OPTIONS = [
+  'Kopdar Wilayah',
+  'Olahraga & Hobi',
+  'Mentoring Alumni',
+  'Info Kerja & Usaha',
+  'Bakti Sosial',
+  'Lainnya',
+] as const;
+
+export const AGENDA_STATUS_OPTIONS = [
+  'Cek Minat / Tentative',
+  'Terjadwal',
+  'Penuh',
+  'Selesai',
+] as const;
+
 export interface AgendaItem {
   id: string;
   judul: string;
-  jenis: 'Kopdar Wilayah' | 'Mentoring Alumni' | 'Info Kerja & Usaha' | string;
+  jenis: 'Kopdar Wilayah' | 'Olahraga & Hobi' | 'Mentoring Alumni' | 'Info Kerja & Usaha' | 'Bakti Sosial' | 'Lainnya' | string;
   tanggalWIB: string;
   jamWIB?: string;
   wilayah: string;
   lokasi: string;
+  deskripsi?: string;
+  mapsUrl?: string;
+  status?: string;
   kapasitas: number;
+  terdaftarCount?: number;
   penanggungJawab?: string;
   createdAt: string;
 }
@@ -324,7 +344,9 @@ function mutateLocal<T>(mutate: (data: CmsStoreData) => T): Promise<T> {
 // ---- Supabase ----
 interface KegiatanRow {
   id: string; judul: string; jenis: string; tanggal_wib: string; jam_wib: string | null;
-  wilayah: string; lokasi: string | null; lokasi_spesifik: string | null; kapasitas: number;
+  wilayah: string; lokasi: string | null; lokasi_spesifik: string | null;
+  deskripsi: string | null; maps_url: string | null; status: string | null;
+  kapasitas: number; terdaftar_count: number | null;
   penanggung_jawab: string | null; created_at: string;
 }
 
@@ -332,7 +354,12 @@ function agendaFromRow(row: KegiatanRow): AgendaItem {
   return {
     id: row.id, judul: row.judul, jenis: row.jenis, tanggalWIB: row.tanggal_wib,
     jamWIB: row.jam_wib ?? undefined, wilayah: row.wilayah,
-    lokasi: row.lokasi || row.lokasi_spesifik || '', kapasitas: row.kapasitas,
+    lokasi: row.lokasi || row.lokasi_spesifik || '',
+    deskripsi: row.deskripsi ?? undefined,
+    mapsUrl: row.maps_url ?? undefined,
+    status: row.status ?? 'Terjadwal',
+    kapasitas: row.kapasitas,
+    terdaftarCount: row.terdaftar_count ?? 0,
     penanggungJawab: row.penanggung_jawab ?? undefined, createdAt: row.created_at,
   };
 }
@@ -449,6 +476,21 @@ function stringRecord<T>(value: unknown, template: T, max = 2000): T {
   return result as T;
 }
 
+function optionalHttpUrl(record: Record<string, unknown>, key: string, max: number): string | undefined {
+  const raw = optionalText(record, key, max);
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new CmsValidationError(`Kolom ${key} harus berupa tautan http/https yang valid.`);
+    }
+    return parsed.href;
+  } catch (err) {
+    if (err instanceof CmsValidationError) throw err;
+    throw new CmsValidationError(`Kolom ${key} harus berupa tautan URL yang valid.`);
+  }
+}
+
 // ---- Mutations ----
 export async function saveAgendaItem(input: unknown, actor: string): Promise<AgendaItem> {
   const record = plainObject(input);
@@ -462,6 +504,9 @@ export async function saveAgendaItem(input: unknown, actor: string): Promise<Age
     jamWIB: optionalText(record, 'jamWIB', 40),
     wilayah: text(record, 'wilayah', 80, true),
     lokasi: text(record, 'lokasi', 240, true),
+    deskripsi: optionalText(record, 'deskripsi', 1500),
+    mapsUrl: optionalHttpUrl(record, 'mapsUrl', 500),
+    status: optionalText(record, 'status', 60) || 'Terjadwal',
     kapasitas,
     penanggungJawab: optionalText(record, 'penanggungJawab', 120),
     createdAt: new Date().toISOString(),
@@ -470,8 +515,9 @@ export async function saveAgendaItem(input: unknown, actor: string): Promise<Age
   const { data, error } = await requireClient().from('kegiatan').upsert({
     id: agenda.id, judul: agenda.judul, slug: agenda.id, jenis: agenda.jenis,
     tanggal_wib: agenda.tanggalWIB, jam_wib: agenda.jamWIB ?? null, wilayah: agenda.wilayah,
-    lokasi: agenda.lokasi, kapasitas: agenda.kapasitas, penanggung_jawab: agenda.penanggungJawab ?? null,
-    updated_by: actor,
+    lokasi: agenda.lokasi, deskripsi: agenda.deskripsi ?? null, maps_url: agenda.mapsUrl ?? null,
+    status: agenda.status ?? 'Terjadwal', kapasitas: agenda.kapasitas,
+    penanggung_jawab: agenda.penanggungJawab ?? null, updated_by: actor,
   }).select('*').single();
   if (error || !data) throw new Error('Unable to save agenda');
   return agendaFromRow(data as KegiatanRow);

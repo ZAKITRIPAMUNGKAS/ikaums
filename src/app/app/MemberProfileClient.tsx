@@ -931,7 +931,7 @@ export default function MemberProfileClient({
                   </div>
                   {agendas.length > 0 ? (
                     <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
-                      Buka
+                      {agendas[0].status || 'Buka'}
                     </span>
                   ) : (
                     <span className="rounded-full bg-slate-100 border border-slate-200 px-2.5 py-0.5 text-[11px] font-bold text-slate-600">
@@ -958,6 +958,9 @@ export default function MemberProfileClient({
                             </h3>
                             <p className="mt-1 text-xs text-[#475569] leading-relaxed">
                               {agenda.tanggalWIB} {agenda.jamWIB ? `· ${agenda.jamWIB}` : ''} {agenda.wilayah ? `· ${agenda.wilayah}` : ''}
+                            </p>
+                            <p className="mt-1 text-[11px] font-semibold text-[#0C2340]">
+                              {agenda.terdaftarCount ?? 0} / {agenda.kapasitas} minat
                             </p>
                           </div>
                         </div>
