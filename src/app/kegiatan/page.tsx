@@ -342,6 +342,12 @@ export default function KegiatanPage() {
                         className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-2xs space-y-4 flex flex-col justify-between"
                       >
                         <div className="space-y-3">
+                          {agenda.gambar && (
+                            <div className="rounded-xl overflow-hidden border border-slate-200 aspect-[16/9] bg-slate-100">
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img src={agenda.gambar} alt={agenda.judul} className="w-full h-full object-cover" />
+                            </div>
+                          )}
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="bg-amber-100 text-amber-900 text-xs font-bold px-2.5 py-0.5 rounded">

@@ -50,6 +50,7 @@ export interface AgendaItem {
   lokasi: string;
   deskripsi?: string;
   mapsUrl?: string;
+  gambar?: string;
   status?: string;
   kapasitas: number;
   terdaftarCount?: number;
@@ -345,7 +346,7 @@ function mutateLocal<T>(mutate: (data: CmsStoreData) => T): Promise<T> {
 interface KegiatanRow {
   id: string; judul: string; jenis: string; tanggal_wib: string; jam_wib: string | null;
   wilayah: string; lokasi: string | null; lokasi_spesifik: string | null;
-  deskripsi: string | null; maps_url: string | null; status: string | null;
+  deskripsi: string | null; maps_url: string | null; gambar: string | null; status: string | null;
   kapasitas: number; terdaftar_count: number | null;
   penanggung_jawab: string | null; created_at: string;
 }
@@ -357,6 +358,7 @@ function agendaFromRow(row: KegiatanRow): AgendaItem {
     lokasi: row.lokasi || row.lokasi_spesifik || '',
     deskripsi: row.deskripsi ?? undefined,
     mapsUrl: row.maps_url ?? undefined,
+    gambar: row.gambar ?? undefined,
     status: row.status ?? 'Terjadwal',
     kapasitas: row.kapasitas,
     terdaftarCount: row.terdaftar_count ?? 0,
@@ -491,6 +493,24 @@ function optionalHttpUrl(record: Record<string, unknown>, key: string, max: numb
   }
 }
 
+function optionalBannerImage(record: Record<string, unknown>, key: string, max: number): string | undefined {
+  const raw = optionalText(record, key, max);
+  if (!raw) return undefined;
+  if (raw.startsWith('/images/') && !raw.includes('..') && !raw.includes('\\')) {
+    return raw;
+  }
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new CmsValidationError(`Kolom ${key} harus berupa path /images/... atau tautan http/https yang valid.`);
+    }
+    return parsed.href;
+  } catch (err) {
+    if (err instanceof CmsValidationError) throw err;
+    throw new CmsValidationError(`Kolom ${key} harus berupa path /images/... atau tautan URL yang valid.`);
+  }
+}
+
 // ---- Mutations ----
 export async function saveAgendaItem(input: unknown, actor: string): Promise<AgendaItem> {
   const record = plainObject(input);
@@ -506,6 +526,7 @@ export async function saveAgendaItem(input: unknown, actor: string): Promise<Age
     lokasi: text(record, 'lokasi', 240, true),
     deskripsi: optionalText(record, 'deskripsi', 1500),
     mapsUrl: optionalHttpUrl(record, 'mapsUrl', 500),
+    gambar: optionalBannerImage(record, 'gambar', 500),
     status: optionalText(record, 'status', 60) || 'Terjadwal',
     kapasitas,
     penanggungJawab: optionalText(record, 'penanggungJawab', 120),
@@ -516,7 +537,7 @@ export async function saveAgendaItem(input: unknown, actor: string): Promise<Age
     id: agenda.id, judul: agenda.judul, slug: agenda.id, jenis: agenda.jenis,
     tanggal_wib: agenda.tanggalWIB, jam_wib: agenda.jamWIB ?? null, wilayah: agenda.wilayah,
     lokasi: agenda.lokasi, deskripsi: agenda.deskripsi ?? null, maps_url: agenda.mapsUrl ?? null,
-    status: agenda.status ?? 'Terjadwal', kapasitas: agenda.kapasitas,
+    gambar: agenda.gambar ?? null, status: agenda.status ?? 'Terjadwal', kapasitas: agenda.kapasitas,
     penanggung_jawab: agenda.penanggungJawab ?? null, updated_by: actor,
   }).select('*').single();
   if (error || !data) throw new Error('Unable to save agenda');

@@ -195,6 +195,7 @@ const BLANK_AGENDA = {
   lokasi: '',
   deskripsi: '',
   mapsUrl: '',
+  gambar: '',
   status: 'Cek Minat / Tentative',
   kapasitas: 20,
   penanggungJawab: 'Pengurus IKA UMS Jabodetabek',
@@ -785,6 +786,7 @@ export default function AdminDashboardClient() {
       lokasi: agenda.lokasi,
       deskripsi: agenda.deskripsi ?? '',
       mapsUrl: agenda.mapsUrl ?? '',
+      gambar: agenda.gambar ?? '',
       status: agenda.status ?? 'Terjadwal',
       kapasitas: agenda.kapasitas,
       penanggungJawab: agenda.penanggungJawab ?? '',
@@ -2011,6 +2013,12 @@ export default function AdminDashboardClient() {
                       className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs flex flex-col justify-between space-y-4"
                     >
                       <div className="space-y-2">
+                        {agenda.gambar && (
+                          <div className="rounded-lg overflow-hidden border border-slate-200 aspect-[16/9] bg-slate-100">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img src={agenda.gambar} alt={agenda.judul} className="w-full h-full object-cover" />
+                          </div>
+                        )}
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-[#92400E]">
@@ -3515,6 +3523,19 @@ export default function AdminDashboardClient() {
                 placeholder="https://maps.app.goo.gl/..."
                 value={newAgenda.mapsUrl}
                 onChange={(e) => setNewAgenda({ ...newAgenda, mapsUrl: e.target.value })}
+                className="w-full min-h-[42px] px-3.5 py-2 text-sm rounded-lg bg-white border border-slate-300 text-[#0C2340]"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="dlg-agenda-gambar" className="block text-xs font-bold text-[#0C2340] mb-1 uppercase">
+                Banner Acara (URL / Path Gambar, Opsional)
+              </label>
+              <input id="dlg-agenda-gambar"
+                type="text"
+                placeholder="/images/agenda-badminton-ikaums.png"
+                value={newAgenda.gambar}
+                onChange={(e) => setNewAgenda({ ...newAgenda, gambar: e.target.value })}
                 className="w-full min-h-[42px] px-3.5 py-2 text-sm rounded-lg bg-white border border-slate-300 text-[#0C2340]"
               />
             </div>
