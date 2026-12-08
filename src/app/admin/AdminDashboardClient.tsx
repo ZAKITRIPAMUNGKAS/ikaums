@@ -44,15 +44,29 @@ import {
   Copy,
   ExternalLink,
 } from 'lucide-react';
-import {
-  AGENDA_JENIS_OPTIONS,
-  AGENDA_STATUS_OPTIONS,
-  type AgendaItem,
-  type PengurusData,
-  type KomunitasSettings,
-  type LandingContent,
-  type BeritaItem,
+import type {
+  AgendaItem,
+  PengurusData,
+  KomunitasSettings,
+  LandingContent,
+  BeritaItem,
 } from '@/lib/cms-store';
+
+const AGENDA_JENIS_OPTIONS = [
+  'Kopdar Wilayah',
+  'Olahraga & Hobi',
+  'Mentoring Alumni',
+  'Info Kerja & Usaha',
+  'Bakti Sosial',
+  'Lainnya',
+] as const;
+
+const AGENDA_STATUS_OPTIONS = [
+  'Cek Minat / Tentative',
+  'Terjadwal',
+  'Penuh',
+  'Selesai',
+] as const;
 import { type LokerItem } from '@/data/loker';
 import { AdminToast, type AdminToastMessage, type AdminToastTone } from '@/components/admin/AdminToast';
 import { AdminTabs } from '@/components/admin/AdminTabs';
