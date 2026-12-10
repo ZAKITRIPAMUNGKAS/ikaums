@@ -301,6 +301,45 @@ export default function AdminDashboardClient() {
   const [manualAlumniOpen, setManualAlumniOpen] = useState(false);
   const [agendaModalOpen, setAgendaModalOpen] = useState(false);
   const [uploadingBanner, setUploadingBanner] = useState(false);
+  const [kalenderSettings, setKalenderSettings] = useState({
+    judul: 'Kalender Dinding IKA UMS Jakarta Raya 2027',
+    deskripsi: '',
+    harga_satuan: 50000,
+    info_ongkir: '',
+    bank_nama: '',
+    bank_rekening: '',
+    bank_atas_nama: '',
+    batas_pesan: '',
+    aktif: true,
+  });
+  const [kalenderOrders, setKalenderOrders] = useState<Array<{
+    id: string;
+    nama_lengkap: string;
+    angkatan: number;
+    prodi: string;
+    wilayah: string;
+    whatsapp: string;
+    jumlah: number;
+    tipe_alamat: string;
+    alamat_lengkap: string;
+    catatan: string | null;
+    total_nominal: number;
+    bukti_url: string | null;
+    status: string;
+    created_at: string;
+  }>>([]);
+  const [kalenderSponsors, setKalenderSponsors] = useState<Array<{
+    id: string;
+    nama_sponsor: string;
+    nama_pic: string;
+    angkatan: number | null;
+    whatsapp: string;
+    posisi_slot: string;
+    nominal_dukungan: number | null;
+    logo_url: string | null;
+    catatan: string | null;
+    status: string;
+  }>>([]);
   const [rsvpParticipants, setRsvpParticipants] = useState<Record<string, AdminRsvpParticipant[]>>({});
   const [rsvpDialogAgenda, setRsvpDialogAgenda] = useState<AgendaItem | null>(null);
   const [lokerModalOpen, setLokerModalOpen] = useState(false);
@@ -447,6 +486,14 @@ export default function AdminDashboardClient() {
         .then((r) => (r.ok ? r.json() : null))
         .then((rsvp) => {
           if (rsvp?.participants) setRsvpParticipants(rsvp.participants);
+        })
+        .catch(() => {});
+      fetch('/api/kalender')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((kal) => {
+          if (kal?.settings) setKalenderSettings(kal.settings);
+          if (Array.isArray(kal?.orders)) setKalenderOrders(kal.orders);
+          if (Array.isArray(kal?.allSponsors)) setKalenderSponsors(kal.allSponsors);
         })
         .catch(() => {});
     }, failContent);
@@ -1579,6 +1626,15 @@ export default function AdminDashboardClient() {
               icon: <Calendar className="w-4 h-4" />,
               badge: contentReady ? (
                 <span className="px-2 py-0.5 rounded-full text-xs bg-slate-100 text-[#0C2340]">{agendaList.length}</span>
+              ) : undefined,
+            },
+            {
+              id: 'kalender' as AdminTabId,
+              group: 'Kegiatan & Konten',
+              label: 'Kalender 2027',
+              icon: <Calendar className="w-4 h-4" />,
+              badge: kalenderOrders.length > 0 ? (
+                <span className="px-2 py-0.5 rounded-full text-xs bg-amber-100 text-amber-900">{kalenderOrders.length}</span>
               ) : undefined,
             },
             {
@@ -3267,6 +3323,220 @@ export default function AdminDashboardClient() {
               </div>
             </div>
           </form>
+        )}
+
+        {(activeTab as string) === 'kalender' && (
+          <section className="space-y-6">
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+                <div>
+                  <h2 className="text-lg font-bold text-[#0C2340]">Pengaturan Pemesanan Kalender 2027</h2>
+                  <p className="text-xs text-[#475569]">Atur harga per eksemplar, info ongkir, dan nomor rekening resmi yang tampil di halaman /kalender.</p>
+                </div>
+                <a
+                  href="/kalender"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0C2340] hover:underline"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Buka Halaman /kalender
+                </a>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className={adminLabelClass}>Harga Satuan (Rp)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={kalenderSettings.harga_satuan}
+                    onChange={(e) => setKalenderSettings({ ...kalenderSettings, harga_satuan: Number(e.target.value) || 0 })}
+                    className={adminFieldClass}
+                  />
+                </div>
+                <div>
+                  <label className={adminLabelClass}>Nama Bank</label>
+                  <input
+                    type="text"
+                    value={kalenderSettings.bank_nama}
+                    onChange={(e) => setKalenderSettings({ ...kalenderSettings, bank_nama: e.target.value })}
+                    className={adminFieldClass}
+                  />
+                </div>
+                <div>
+                  <label className={adminLabelClass}>No. Rekening</label>
+                  <input
+                    type="text"
+                    value={kalenderSettings.bank_rekening}
+                    onChange={(e) => setKalenderSettings({ ...kalenderSettings, bank_rekening: e.target.value })}
+                    className={adminFieldClass}
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className={adminLabelClass}>Atas Nama Rekening</label>
+                  <input
+                    type="text"
+                    value={kalenderSettings.bank_atas_nama}
+                    onChange={(e) => setKalenderSettings({ ...kalenderSettings, bank_atas_nama: e.target.value })}
+                    className={adminFieldClass}
+                  />
+                </div>
+                <div>
+                  <label className={adminLabelClass}>Info Ongkir / Pengiriman</label>
+                  <input
+                    type="text"
+                    value={kalenderSettings.info_ongkir}
+                    onChange={(e) => setKalenderSettings({ ...kalenderSettings, info_ongkir: e.target.value })}
+                    className={adminFieldClass}
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await fetch('/api/kalender', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ type: 'settings', ...kalenderSettings }),
+                    });
+                    const d = await res.json().catch(() => ({}));
+                    if (res.ok) showToast('Pengaturan kalender disimpan.');
+                    else showToast(d.error || 'Gagal menyimpan pengaturan.', 'error');
+                  }}
+                  className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-lg bg-[#0C2340] text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Save className="w-4 h-4" />
+                  Simpan Pengaturan Kalender
+                </button>
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h3 className="text-base font-bold text-[#0C2340]">Daftar Pesanan Kalender ({kalenderOrders.length})</h3>
+                <button
+                  type="button"
+                  disabled={kalenderOrders.length === 0}
+                  onClick={() => {
+                    const header = ['Nama', 'Angkatan', 'Prodi', 'Wilayah', 'WhatsApp', 'Jumlah', 'Tipe Alamat', 'Alamat Lengkap', 'Total', 'Status'];
+                    const rows = kalenderOrders.map((o) =>
+                      [o.nama_lengkap, o.angkatan, o.prodi, o.wilayah, o.whatsapp, o.jumlah, o.tipe_alamat, o.alamat_lengkap, o.total_nominal, o.status]
+                        .map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`)
+                        .join(',')
+                    );
+                    const blob = new Blob([[header.join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'pesanan-kalender-2027.csv';
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-[#0C2340] hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Ekspor CSV Alamat
+                </button>
+              </div>
+              {kalenderOrders.length === 0 ? (
+                <p className="text-sm text-[#475569] py-4">Belum ada pesanan kalender masuk.</p>
+              ) : (
+                <div className="space-y-3">
+                  {kalenderOrders.map((o) => (
+                    <div key={o.id} className="p-4 rounded-xl border border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                      <div className="space-y-1">
+                        <p className="font-bold text-sm text-[#0C2340]">
+                          {o.nama_lengkap} ({o.angkatan}) · {o.jumlah} eks · Rp {o.total_nominal.toLocaleString('id-ID')}
+                        </p>
+                        <p className="text-[#475569]">{o.prodi} · {o.wilayah} · WA: {o.whatsapp}</p>
+                        <p className="text-[#0C2340]">
+                          <strong>{o.tipe_alamat}:</strong> {o.alamat_lengkap}
+                        </p>
+                        {o.bukti_url && (
+                          <a href={o.bukti_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[#0C2340] font-semibold underline">
+                            Lihat Bukti Transfer
+                          </a>
+                        )}
+                      </div>
+                      <select
+                        value={o.status}
+                        onChange={async (e) => {
+                          const nextStatus = e.target.value;
+                          const res = await fetch('/api/kalender', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ type: 'order_status', id: o.id, status: nextStatus }),
+                          });
+                          if (res.ok) {
+                            setKalenderOrders((prev) => prev.map((item) => (item.id === o.id ? { ...item, status: nextStatus } : item)));
+                            showToast('Status pesanan diperbarui.');
+                          }
+                        }}
+                        className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-[#0C2340]"
+                      >
+                        <option value="menunggu_bayar">Menunggu Bayar</option>
+                        <option value="lunas">Lunas</option>
+                        <option value="diproses">Diproses</option>
+                        <option value="dikirim">Dikirim</option>
+                        <option value="dibatalkan">Dibatalkan</option>
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4 shadow-xs">
+              <h3 className="text-base font-bold text-[#0C2340]">Daftar Sponsor Kalender ({kalenderSponsors.length})</h3>
+              {kalenderSponsors.length === 0 ? (
+                <p className="text-sm text-[#475569]">Belum ada sponsor.</p>
+              ) : (
+                <div className="space-y-3">
+                  {kalenderSponsors.map((s) => (
+                    <div key={s.id} className="p-4 rounded-xl border border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                      <div className="space-y-1">
+                        <p className="font-bold text-sm text-[#0C2340]">
+                          {s.nama_sponsor} · {s.posisi_slot}
+                        </p>
+                        <p className="text-[#475569]">
+                          PIC: {s.nama_pic} {s.angkatan ? `(${s.angkatan})` : ''} · WA: {s.whatsapp}
+                        </p>
+                        {s.catatan && <p className="text-slate-600">{s.catatan}</p>}
+                        {s.logo_url && (
+                          <a href={s.logo_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[#0C2340] font-semibold underline">
+                            Lihat / Unduh Logo Sponsor
+                          </a>
+                        )}
+                      </div>
+                      <select
+                        value={s.status}
+                        onChange={async (e) => {
+                          const nextStatus = e.target.value;
+                          const res = await fetch('/api/kalender', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ type: 'sponsor_status', id: s.id, status: nextStatus }),
+                          });
+                          if (res.ok) {
+                            setKalenderSponsors((prev) => prev.map((item) => (item.id === s.id ? { ...item, status: nextStatus } : item)));
+                            showToast('Status sponsor diperbarui.');
+                          }
+                        }}
+                        className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-[#0C2340]"
+                      >
+                        <option value="menunggu">Menunggu</option>
+                        <option value="disetujui">Disetujui</option>
+                        <option value="dibatalkan">Dibatalkan</option>
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
         )}
       </main>
 

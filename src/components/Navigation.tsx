@@ -308,6 +308,24 @@ export function Navbar() {
             </Link>
 
             <Link
+              href="/kalender"
+              className={`relative inline-flex items-center min-h-[44px] text-[13px] transition-colors pb-1 pt-1 whitespace-nowrap shrink-0 ${
+                isRouteMatch('/kalender')
+                  ? 'text-[#0C2340] font-bold'
+                  : 'text-[#475569] hover:text-[#0C2340] font-medium'
+              }`}
+            >
+              <span>Kalender 2027</span>
+              {isRouteMatch('/kalender') && (
+                <motion.div
+                  layoutId={shouldReduceMotion ? undefined : 'navbarActiveIndicator'}
+                  transition={{ type: 'spring', stiffness: 350, damping: 30 }}
+                  className="absolute bottom-1 left-0 right-0 h-[2px] bg-[#0C2340] rounded-full"
+                />
+              )}
+            </Link>
+
+            <Link
               href="/peluang"
               className={`relative inline-flex items-center min-h-[44px] text-[13px] transition-colors pb-1 pt-1 whitespace-nowrap shrink-0 ${
                 isRouteMatch('/peluang')
@@ -433,6 +451,13 @@ export function Navbar() {
                 className="min-h-[44px] flex items-center justify-between px-3.5 py-2.5 rounded-lg border border-slate-200 text-slate-800 hover:bg-slate-50 font-medium text-sm"
               >
                 <span>Kegiatan</span>
+              </Link>
+              <Link
+                href="/kalender"
+                onClick={() => setIsOpen(false)}
+                className="min-h-[44px] flex items-center justify-between px-3.5 py-2.5 rounded-lg border border-slate-200 text-slate-800 hover:bg-slate-50 font-medium text-sm"
+              >
+                <span>Kalender 2027</span>
               </Link>
               <Link
                 href="/peluang"
